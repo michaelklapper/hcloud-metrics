@@ -14,8 +14,8 @@ class HcloudMetrics < Formula
   desc "Read-only metrics for Hetzner Cloud projects: status, history, live watch"
   homepage "https://github.com/michaelklapper/hcloud-metrics"
   url "https://github.com/michaelklapper/hcloud-metrics.git",
-      tag:      "v0.1.1",
-      revision: "96f3d940a9148313a8cb9da04dbea1811630b1e4"
+      tag:      "v0.1.2",
+      revision: "8208e8b6eb6480ad045eaa06c2da95c0b6a2fac1"
   head "https://github.com/michaelklapper/hcloud-metrics.git", branch: "main"
 
   depends_on "go" => :build
