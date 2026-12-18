@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
 )
 
 func TestWatchTicksShowsRotation(t *testing.T) {
@@ -179,4 +182,73 @@ func TestWatchSelectorStillReportsWholeRotation(t *testing.T) {
 	if !strings.Contains(out, "server new (2) appeared") {
 		t.Errorf("rotation events must cover every server:\n%s", out)
 	}
+}
+
+func TestWatchWaitsForRateBudget(t *testing.T) {
+	var requests atomic.Int32
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		projectAPI{servers: web7}.handler(t)(w, r)
+	})
+	// budget used up; Hetzner refills it evenly until reset, when it is
+	// full again: 36 per hour is one request every 100 s
+	reset := env.Now().Add(time.Hour).Unix()
+	inner := env.NewClient
+	env.NewClient = func(token string) *hetzner.Client {
+		c := inner(token)
+		c.HTTP = &http.Client{Transport: rateHeaders{limit: "36", remaining: "0", reset: fmt.Sprint(reset)}}
+		return c
+	}
+	register(t, env, "myapp-staging", "t")
+	var slept []time.Duration
+	var perRefresh int32
+	env.Sleep = func(_ context.Context, d time.Duration) {
+		perRefresh = requests.Load() // requests of the first refresh
+		slept = append(slept, d)
+	}
+	out, _, err := run(t, env, "", "watch", "myapp-staging", "--ticks", "2", "--interval", "5s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := time.Duration(perRefresh) * 100 * time.Second
+	if len(slept) != 1 || slept[0] != want {
+		t.Errorf("slept = %v, want %v (budget for %d requests)", slept, want, perRefresh)
+	}
+	wantAt := env.Now().Add(want).Local().Format("15:04:05")
+	if !strings.Contains(out, "rate limit used up — waiting until "+wantAt) {
+		t.Errorf("footer lacks the wait:\n%s", out)
+	}
+}
+
+func TestRateWait(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	full := hetzner.RateLimit{Limit: 3600, Remaining: 0, Reset: now.Add(time.Hour)}
+	for _, c := range []struct {
+		name string
+		rate hetzner.RateLimit
+		need int
+		want time.Duration
+	}{
+		{"enough left", hetzner.RateLimit{Limit: 3600, Remaining: 10, Reset: now.Add(time.Minute)}, 5, 0},
+		{"empty, refills 1/s", full, 5, 5 * time.Second},
+		{"two left", hetzner.RateLimit{Limit: 3600, Remaining: 2, Reset: now.Add(3598 * time.Second)}, 5, 3 * time.Second},
+		{"no headers", hetzner.RateLimit{}, 5, 0},
+		{"reset passed", hetzner.RateLimit{Limit: 3600, Remaining: 0, Reset: now.Add(-time.Second)}, 5, 0},
+	} {
+		if got := rateWait(c.rate, c.need, now); got != c.want {
+			t.Errorf("%s: rateWait = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+type rateHeaders struct{ limit, remaining, reset string }
+
+func (h rateHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil {
+		resp.Header.Set("RateLimit-Limit", h.limit)
+		resp.Header.Set("RateLimit-Remaining", h.remaining)
+		resp.Header.Set("RateLimit-Reset", h.reset)
+	}
+	return resp, err
 }

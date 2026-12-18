@@ -48,15 +48,18 @@ servers (e.g. app=myapp: whichever server holds the role right now); the
 event log still covers every server, so the whole rotation stays visible.
 
 Each refresh costs about 4 + (number of servers) API requests. Hetzner
-allows a fixed number per hour (typically 3600). When fewer than 300 are
-left, the interval doubles (up to 2 minutes) and the footer says so.
+allows a fixed number per hour (typically 3600) and refills them evenly
+(then one per second) until the reset time it reports. When fewer than 300
+are left, the interval doubles (up to 2 minutes); when too few are left for
+a refresh, watch waits until Hetzner has refilled enough and shows until
+when. The footer says which.
 
 Watch reads live from Hetzner; it does not write to the history database.
 Run "sync" afterwards to keep the rotation in the history.
 
 -o json prints one JSON object per refresh, one per line (no screen
 clearing): the project state, the events new in that refresh, and the rate
-limit. Handy for scripts and for Claude Code.`,
+limit (rate_wait_until while it waits for the budget). Handy for scripts and for Claude Code.`,
 		Example: `  hcloud-metrics watch myapp-staging
   hcloud-metrics watch myapp-production --interval 30s
   hcloud-metrics watch myapp-staging -l app=myapp
@@ -103,6 +106,7 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			return nil
 		}
 		now := env.Now().UTC()
+		before := c.Requests
 		tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		ps, err := collectLive(tctx, c, project, now, watchWindow, sel)
 		cancel()
@@ -125,11 +129,25 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			prev = &cur
 		}
 
+		// Hetzner refills the budget evenly until Rate.Reset: wait until it
+		// holds another refresh rather than fail again; below watchLowRate,
+		// slow down so a long watch does not use it all up.
+		wait := rateWait(c.Rate, c.Requests-before, now)
+		if wait == 0 && hetzner.IsRateLimited(err) {
+			wait = watchMaxPeriod // a 429 without headers
+		}
 		slow := c.Rate.Limit > 0 && c.Rate.Remaining < watchLowRate
-		if slow {
+		switch {
+		case wait > 0:
+			period = max(interval, wait)
+		case slow:
 			period = min(period*2, watchMaxPeriod)
-		} else {
+		default:
 			period = interval
+		}
+		var waitUntil time.Time
+		if wait > 0 {
+			waitUntil = now.Add(period)
 		}
 
 		if jsonOut {
@@ -138,6 +156,9 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			}
 			tick := watchTick{CollectedAt: now.Format(time.RFC3339), Events: fresh, Error: problem,
 				RateRemaining: c.Rate.Remaining, RateLimit: c.Rate.Limit, NextRefresh: period.String()}
+			if !waitUntil.IsZero() {
+				tick.RateWaitUntil = waitUntil.Format(time.RFC3339)
+			}
 			if err == nil {
 				tick.Project = &ps
 			}
@@ -148,7 +169,7 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			if clear {
 				fmt.Fprint(env.Out, "\033[H\033[2J")
 			}
-			drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow)
+			drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow, waitUntil)
 		}
 
 		if ticks != 0 && i == ticks-1 {
@@ -179,6 +200,22 @@ type watchTick struct {
 	RateRemaining int            `json:"rate_remaining"`
 	RateLimit     int            `json:"rate_limit"`
 	NextRefresh   string         `json:"next_refresh"`
+	RateWaitUntil string         `json:"rate_wait_until,omitempty"` // set while the rate budget refills
+}
+
+// rateWait is how long until the rate budget holds need requests again.
+// Hetzner refills it evenly until rate.Reset, when it is full (with a limit
+// of 3600 per hour: one request per second). Zero when enough is left or the
+// headers are missing.
+func rateWait(rate hetzner.RateLimit, need int, now time.Time) time.Duration {
+	need = max(need, 1)
+	missing := rate.Limit - rate.Remaining
+	untilFull := rate.Reset.Sub(now)
+	if rate.Limit == 0 || rate.Remaining >= need || missing <= 0 || untilFull <= 0 {
+		return 0
+	}
+	perRequest := untilFull / time.Duration(missing)
+	return min(time.Duration(need-rate.Remaining)*perRequest, untilFull)
 }
 
 func stateOf(ps projectStatus) watch.State {
@@ -195,7 +232,7 @@ func stateOf(ps projectStatus) watch.State {
 	return st
 }
 
-func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, period time.Duration, slow bool) {
+func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, period time.Duration, slow bool, waitUntil time.Time) {
 	fmt.Fprintf(w, "watch %s · %s · metrics: last %s\n\n", project, now.Local().Format("15:04:05 MST"), watchWindow)
 	if ok {
 		if len(ps.Servers) == 0 {
@@ -235,7 +272,11 @@ func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok 
 		fmt.Fprintf(w, "last refresh failed: %s\n", problem)
 	}
 	footer := fmt.Sprintf("rate limit %d/%d · next refresh in %s · Ctrl-C to stop", rate.Remaining, rate.Limit, period)
-	if slow {
+	switch {
+	case !waitUntil.IsZero():
+		footer = fmt.Sprintf("rate limit used up — waiting until %s, when Hetzner has refilled enough for a refresh · rate limit %d/%d · Ctrl-C to stop",
+			waitUntil.Local().Format("15:04:05"), rate.Remaining, rate.Limit)
+	case slow:
 		footer = "rate limit low — slowing down · " + footer
 	}
 	fmt.Fprintln(w, footer)

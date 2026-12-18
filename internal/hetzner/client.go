@@ -32,6 +32,7 @@ type Client struct {
 	Token              string
 	HTTP               *http.Client
 	Rate               RateLimit
+	Requests           int // requests sent so far, for callers that budget them
 }
 
 // New returns a client with the production base URLs.
@@ -83,6 +84,7 @@ func (c *Client) get(ctx context.Context, base, path string, q url.Values, out a
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Accept", "application/json")
 
+	c.Requests++
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		// url.Error includes the URL only, never headers.
