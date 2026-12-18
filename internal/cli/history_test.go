@@ -351,3 +351,30 @@ func TestHistoryActiveServerAndFloatingIPMove(t *testing.T) {
 		t.Fatalf("table lacks ACTIVE:\n%s", out)
 	}
 }
+
+func TestHistoryWithoutProjectUsesTheOnlyOne(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no data stored for myapp-staging") {
+		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestHistoryWithoutProjectNamesTheChoices(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	register(t, env, "myapp-production", "t")
+	_, _, err := run(t, env, "", "history")
+	if err == nil {
+		t.Fatal("want an error with several projects registered")
+	}
+	for _, want := range []string{"myapp-staging", "myapp-production", "history <project>"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, want %q", err, want)
+		}
+	}
+}

@@ -49,8 +49,8 @@ permission **Read**. Every Hetzner project needs its own token.
 | `auth set\|list\|remove` | Manages per-project tokens in the Keychain (service `hcloud-metrics`). |
 | `status [project…]` | Shows the current state from Hetzner: servers (which one is active, CPU, disk, network over the last 10 min, traffic), volumes, floating IPs, storage boxes, flags. |
 | `sync [project…]` | Copies metrics (60 s steps), traffic and storage usage into the local database, from where the last run stopped. |
-| `history <project>` | Shows per-day or per-hour avg/p95/max from the local database, which server was active, plus rotation and resize events, storage trend and flags. |
-| `watch <project>` | Live view that refreshes every 15 s, with an event log of servers appearing, relabeled or deleted and the floating IP and volume moving. |
+| `history [project]` | Shows per-day or per-hour avg/p95/max from the local database, which server was active, plus rotation and resize events, storage trend and flags. The project can be left out when only one is registered. |
+| `watch [project]` | Live view that refreshes every 15 s, with an event log of servers appearing, relabeled or deleted and the floating IP and volume moving. The project can be left out when only one is registered. |
 | `schedule install\|uninstall\|status` | Manages the launchd agent that runs `sync` every 15 min. |
 | `db` | Shows the history database's size, growth per day and the size to expect at `--keep 120d`, per project. |
 | `skill install\|uninstall\|show` | Installs the Claude Code skill built into the binary. |

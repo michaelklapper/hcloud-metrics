@@ -156,6 +156,20 @@ func projectsOrAll(args []string, reg creds.Registry) ([]string, error) {
 	return args, nil
 }
 
+// oneProject returns the project named in args, or the only registered
+// project when args is empty. With several registered it asks the user to
+// pick one, naming them, because cmd works on a single project.
+func oneProject(cmd string, args []string, reg creds.Registry) (string, error) {
+	projects, err := projectsOrAll(args, reg)
+	if err != nil {
+		return "", err
+	}
+	if len(projects) > 1 {
+		return "", fmt.Errorf("several projects registered; run: hcloud-metrics %s <project> (one of %s)", cmd, strings.Join(projects, ", "))
+	}
+	return projects[0], nil
+}
+
 // completeProjects offers registered project names for shell completion.
 func completeProjects(env *Env) func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 	return func(cmd *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {

@@ -252,3 +252,13 @@ func (h rateHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return resp, err
 }
+
+func TestWatchWithoutProjectNamesTheChoices(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	register(t, env, "myapp-production", "t")
+	_, _, err := run(t, env, "", "watch", "--ticks", "1")
+	if err == nil || !strings.Contains(err.Error(), "watch <project>") || !strings.Contains(err.Error(), "myapp-production") {
+		t.Fatalf("err = %v", err)
+	}
+}

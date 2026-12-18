@@ -31,9 +31,10 @@ func newWatchCmd(env *Env) *cobra.Command {
 	var ticks int
 	var selFlag string
 	cmd := &cobra.Command{
-		Use:   "watch <project>",
+		Use:   "watch [project]",
 		Short: "Live view for deploys and server rotations (refreshes until Ctrl-C)",
-		Long: `Redraws the project's state every --interval until you press Ctrl-C:
+		Long: `Redraws the project's state every --interval until you press Ctrl-C (the
+project can be left out when only one is registered):
 
   - every server with its labels and status, CPU/disk/network averaged over
     the last 5 minutes, traffic
@@ -64,7 +65,7 @@ limit (rate_wait_until while it waits for the budget). Handy for scripts and for
   hcloud-metrics watch myapp-production --interval 30s
   hcloud-metrics watch myapp-staging -l app=myapp
   hcloud-metrics watch myapp-staging --ticks 6 -o json`,
-		Args:              cobra.ExactArgs(1),
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if f := strings.ToLower(env.Format); f != "table" && f != "json" {
@@ -77,11 +78,10 @@ limit (rate_wait_until while it waits for the budget). Handy for scripts and for
 			if err != nil {
 				return err
 			}
-			projects, err := projectsOrAll(args, env.registry())
+			project, err := oneProject("watch", args, env.registry())
 			if err != nil {
 				return err
 			}
-			project := projects[0]
 			c, err := clientFor(env, project)
 			if err != nil {
 				return err

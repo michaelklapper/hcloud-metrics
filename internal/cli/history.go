@@ -66,12 +66,12 @@ type historyReport struct {
 func newHistoryCmd(env *Env) *cobra.Command {
 	var since, by, server, series, selFlag string
 	cmd := &cobra.Command{
-		Use:   "history <project>",
+		Use:   "history [project]",
 		Short: "Summarize stored metrics per day or hour, across server rotations",
 		Long: `Summarizes the local history (filled by "sync") per day or per hour. It does
 not call Hetzner, so it also covers servers that were deleted in a rotation
 and periods older than Hetzner's 30 days. Run "sync <project>" first for
-up-to-date numbers.
+up-to-date numbers. The project can be left out when only one is registered.
 
 Each row is one server in one day/hour:
   ACTIVE         whether a floating IP pointed at the server (yes, part of the
@@ -111,7 +111,7 @@ Hetzner has no RAM metric.`,
   hcloud-metrics history myapp-staging -l app=myapp --series cpu
   hcloud-metrics history myapp-staging --by hour --since 2d -l app=myapp
   hcloud-metrics history myapp-staging -o json`,
-		Args:              cobra.ExactArgs(1),
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			span, err := parseSpan(since)
@@ -139,7 +139,7 @@ Hetzner has no RAM metric.`,
 				}
 				groups[g] = true
 			}
-			projects, err := projectsOrAll(args, env.registry())
+			project, err := oneProject("history", args, env.registry())
 			if err != nil {
 				return err
 			}
@@ -150,7 +150,7 @@ Hetzner has no RAM metric.`,
 			defer st.Close()
 
 			to := env.Now().UTC()
-			rep, err := buildHistory(st, projects[0], to.Add(-span), to, size, by, server, sel, groups)
+			rep, err := buildHistory(st, project, to.Add(-span), to, size, by, server, sel, groups)
 			if err != nil {
 				return err
 			}
