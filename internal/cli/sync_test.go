@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/store"
 )
 
 func TestSyncErrorNamesProjectOnce(t *testing.T) {
@@ -79,4 +83,23 @@ func TestSyncLogFileRotatesAndStampsLines(t *testing.T) {
 	if !strings.HasPrefix(string(b), "2026-12-18T12:00:00Z myapp-staging: 1 servers") {
 		t.Fatalf("log = %q", b)
 	}
+}
+
+func TestSyncKeeps120DaysByDefault(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	now := env.Now()
+	old, kept := now.Add(-121*24*time.Hour), now.Add(-119*24*time.Hour)
+	seed(t, env, func(st *store.Store) {
+		st.InsertSeries("myapp-staging", 99, hetzner.Series{"cpu": {{TS: old, Value: 1}, {TS: kept, Value: 2}}})
+	})
+	if _, _, err := run(t, env, "", "sync"); err != nil {
+		t.Fatal(err)
+	}
+	seed(t, env, func(st *store.Store) {
+		got, err := st.Samples("myapp-staging", 99, "cpu", old.Add(-time.Hour), now)
+		if err != nil || len(got) != 1 || !got[0].TS.Equal(kept.UTC().Truncate(time.Second)) {
+			t.Fatalf("samples after sync = %+v, %v; want only the 119-day-old one", got, err)
+		}
+	})
 }

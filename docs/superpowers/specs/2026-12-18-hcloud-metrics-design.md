@@ -97,7 +97,7 @@ SQLite (`modernc.org/sqlite`, pure Go) at `<home>/metrics.db`. Tables: servers
 (project, id, name, labels, cores, first/last seen, deleted_at), samples
 (project, server_id, series, ts, value — PK on the four keys so backfill is
 idempotent), snapshots (project, kind, resource, metric, ts, value) for traffic
-and storage boxes. Raw 60 s samples kept 400 days (`sync --keep`), then pruned.
+and storage boxes. Raw 60 s samples kept 120 days by default (`sync --keep`), then pruned.
 `<home>/projects.json` lists registered projects (names only, no secrets).
 
 ### Skill

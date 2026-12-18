@@ -164,7 +164,7 @@ Output: nothing by default (it runs from launchd), one line per project with
 		},
 	}
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "print a summary line per project")
-	cmd.Flags().StringVar(&keep, "keep", "400d", "delete stored samples older than this (e.g. 400d, 90d)")
+	cmd.Flags().StringVar(&keep, "keep", fmt.Sprintf("%dd", defaultKeepDays), "delete stored samples older than this (e.g. 120d, 365d)")
 	cmd.Flags().StringVar(&logFile, "log-file", "", "append output to this file, each line time-stamped, rotating it at 1 MB (used by schedule install)")
 	return cmd
 }

@@ -15,8 +15,9 @@ import (
 
 func init() { extraCommands = append(extraCommands, newDBCmd) }
 
-// defaultKeepDays is sync's default --keep, in days.
-const defaultKeepDays = 400
+// defaultKeepDays is sync's default --keep, in days: four months covers a
+// season of load patterns while the database stays small.
+const defaultKeepDays = 120
 
 // growthWindow is how far back db looks to measure growth.
 const growthWindow = 7 * 24 * time.Hour
@@ -60,14 +61,14 @@ func newDBCmd(env *Env) *cobra.Command {
 	return &cobra.Command{
 		Use:   "db",
 		Short: "Show how large the local history database is and how fast it grows",
-		Long: `Shows where the history database is, its size on disk (with SQLite's
+		Long: fmt.Sprintf(`Shows where the history database is, its size on disk (with SQLite's
 write-ahead log), how much it grew per day over the last 7 days, and what
-size to expect once it holds sync's default 400 days (--keep). From then on
+size to expect once it holds sync's default %d days (--keep). From then on
 it stays about that size: sync deletes older samples and SQLite reuses the
 space. Per project: servers, samples, snapshots and the time range covered.
 
 Rough guide: one server adds about 13,000 samples a day (9 series at one
-per minute). Reads only the local database, never Hetzner.`,
+per minute). Reads only the local database, never Hetzner.`, defaultKeepDays),
 		Example: `  hcloud-metrics db
   hcloud-metrics db -o json | jq .size_bytes`,
 		Args: cobra.NoArgs,
@@ -113,9 +114,9 @@ per minute). Reads only the local database, never Hetzner.`,
 			fmt.Fprintf(env.Out, "database  %s\n", rep.Path)
 			fmt.Fprintf(env.Out, "size      %s (with the write-ahead log)\n", humanBytes(float64(rep.SizeBytes)))
 			if rep.BytesPerDay > 0 {
-				fmt.Fprintf(env.Out, "growth    about %s per day over the last 7 days; with sync's default --keep 400d\n"+
+				fmt.Fprintf(env.Out, "growth    about %s per day over the last 7 days; with sync's default --keep %dd\n"+
 					"          it levels off around %s (older samples are deleted, the space reused)\n",
-					humanBytes(rep.BytesPerDay), humanBytes(rep.ExpectedBytes))
+					humanBytes(rep.BytesPerDay), defaultKeepDays, humanBytes(rep.ExpectedBytes))
 			} else {
 				fmt.Fprintln(env.Out, "growth    none in the last 7 days")
 			}

@@ -26,7 +26,7 @@ func TestDBShowsSizeAndGrowth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"metrics.db", "size", "growth", "per day", "myapp-staging", "--keep"} {
+	for _, want := range []string{"metrics.db", "size", "growth", "per day", "myapp-staging", "--keep 120d"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("db output lacks %q:\n%s", want, out)
 		}

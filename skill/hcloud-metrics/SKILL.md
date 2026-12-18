@@ -113,7 +113,7 @@ zone, named in `time_zone`. Give times to the owner in that zone.
 - **Traffic** counters reset with the billing period and start at zero on a
   new server.
 - **Database size:** `hcloud-metrics db` shows the local history's size,
-  growth per day and the expected size at the 400-day limit. Mention it if
+  growth per day and the expected size at the 120-day default limit. Mention it if
   asked about disk use or if it looks unexpectedly large.
 - **Gaps in history:** the scheduled sync only runs while the Mac is awake.
   A server deleted while it slept loses its unsynced metrics.
