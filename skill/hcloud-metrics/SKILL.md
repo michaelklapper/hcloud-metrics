@@ -9,9 +9,10 @@ description: Checks Hetzner Cloud metrics for the myapp and shop projects with t
 changes anything at Hetzner. `hcloud-metrics --help` and `<command> --help`
 explain every command in detail.
 
-If `hcloud-metrics` is not found, call it as `~/go/bin/hcloud-metrics`. If
-that is missing too, it is not installed: the owner runs `make install` in
-the hcloud-metrics repo.
+If `hcloud-metrics` is not found, try `/opt/homebrew/bin/hcloud-metrics`
+(Homebrew) and `~/go/bin/hcloud-metrics` (make install). If both are missing
+it is not installed: see the README of github.com/michaelklapper/hcloud-metrics.
+After an upgrade, `hcloud-metrics skill install` refreshes this skill.
 
 ## Projects
 
@@ -33,8 +34,11 @@ hcloud-metrics auth list
 hcloud-metrics status <project> -o json
 ```
 
-Report per server: CPU avg/max, disk and network throughput, traffic share;
-volumes and floating IP targets; storage box fill level; every flag.
+Report per server: which one is active (`floating_ips` not empty: it receives
+the traffic), CPU avg/max, disk and network throughput, traffic share; volumes
+and floating IP targets; storage box fill level; every flag. `-l app=myapp`
+limits it to the serving role. A `-` instead of a number means Hetzner sent
+no samples for the window (e.g. a server created seconds ago), not idle.
 
 **30-day review:**
 
@@ -46,19 +50,25 @@ hcloud-metrics history <project> --since 30d -o json
 Always sync first. Summarize per day, then name:
 - the busiest days
 - flagged days, with the reason for each flag
-- rotations (the `events`: one server deleted, a new one first seen)
+- rotations (the `events`: a server created, the floating IP moving to it,
+  the old one deleted) and resizes
 - how storage box usage moved
 
-Compare load before and after each rotation. For a closer look at one day,
-use `--since 2d --by hour`.
+Compare load before and after each rotation. `-l app=myapp` follows the
+serving role across rotations (it matches every label a server ever carried),
+and the `active` field marks which server held the floating IP in each
+bucket. For a closer look at one day, use `--since 2d --by hour`.
+In JSON every timestamp is UTC; `bucket` and the table use the Mac's time
+zone, named in `time_zone`. Give times to the owner in that zone.
 
 **During a deploy or server rotation:**
 - The owner can watch in a separate terminal window:
   `hcloud-metrics watch <project>`. It redraws until Ctrl-C. Do not suggest
   the `!` prefix for it, and never start it yourself without `--ticks`.
 - Claude watches in bounded slices of about 90 seconds:
-  `hcloud-metrics watch <project> --ticks 6 --interval 15s`. Give the Bash
-  call a timeout of 180000 ms. Repeat the call between deploy steps.
+  `hcloud-metrics watch <project> --ticks 6 --interval 15s -o json`. Each line
+  is one refresh with the new `events`. Give the Bash call a timeout of
+  180000 ms. Repeat the call between deploy steps.
 - Read the EVENTS in order. A healthy myapp rotation (myapp repo,
   the deploy rotation script) looks like this:
   1. A new server `myapp-<env>-<YYYYMMDD-HHMMSS>` appears with
@@ -80,8 +90,10 @@ use `--since 2d --by hour`.
 
 ## Reading the numbers
 
-- **CPU** is a percentage of the whole server across all cores. 100% means
-  every core is busy.
+- **CPU** is a percentage of the whole server across all vCPUs: 100% means
+  every core is busy. The Hetzner console adds the cores up instead (2 vCPUs
+  go to 200%); `cpu_hetzner` in JSON is that scale. History divides by the
+  vCPUs the server had at the time, so a resize does not distort old days.
 - **Flags:**
   - CPU p95 ≥ 80%.
   - Outgoing traffic ≥ 80% of the included traffic.

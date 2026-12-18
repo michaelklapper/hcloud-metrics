@@ -1,0 +1,30 @@
+# golangci-lint v2. Run with: make golangci-lint
+version: "2"
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose   # every HTTP response body is closed
+    - errorlint   # errors compared with errors.Is / errors.As
+    - gosec       # security (also run standalone: make gosec)
+    - misspell
+    - nilerr      # returning nil after checking err != nil
+    - noctx       # HTTP requests carry a context
+    - unconvert
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # tests seed fixtures without checking every error
+      - path: _test\.go
+        linters: [errcheck, gosec]
+
+formatters:
+  enable:
+    - gofmt

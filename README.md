@@ -13,11 +13,20 @@ It only ever sends `GET` requests. Use read-only API tokens.
 
 ## Install
 
+With Homebrew (this repository is its own tap):
+
 ```bash
-make install    # go install + links the Claude Code skill into ~/.claude/skills/
+brew tap michaelklapper/hcloud-metrics https://github.com/michaelklapper/hcloud-metrics
+brew install --HEAD hcloud-metrics
+hcloud-metrics skill install       # the Claude Code skill, matching this version
 ```
 
-Requires Go 1.27+ and macOS (Keychain, launchd).
+Upgrade with `brew upgrade --fetch-HEAD hcloud-metrics`, then run
+`hcloud-metrics skill install` again.
+
+From a checkout: `make install` (go install, then `skill install`).
+
+Requires macOS (Keychain, launchd); building needs Go 1.27+.
 
 ## First run
 
@@ -36,14 +45,30 @@ permission **Read**. Every Hetzner project needs its own token.
 | Command | What it does |
 |---|---|
 | `auth set\|list\|remove` | Manages per-project tokens in the Keychain (service `hcloud-metrics`). |
-| `status [project…]` | Shows the current state from Hetzner: servers (CPU, disk, network over the last 10 min, traffic), volumes, floating IPs, storage boxes, flags. |
+| `status [project…]` | Shows the current state from Hetzner: servers (which one is active, CPU, disk, network over the last 10 min, traffic), volumes, floating IPs, storage boxes, flags. |
 | `sync [project…]` | Copies metrics (60 s steps), traffic and storage usage into the local database, from where the last run stopped. |
-| `history <project>` | Shows per-day or per-hour avg/p95/max from the local database, plus rotation events, storage trend and flags. |
+| `history <project>` | Shows per-day or per-hour avg/p95/max from the local database, which server was active, plus rotation and resize events, storage trend and flags. |
 | `watch <project>` | Live view that refreshes every 15 s, with an event log of servers appearing, relabeled or deleted and the floating IP and volume moving. |
 | `schedule install\|uninstall\|status` | Manages the launchd agent that runs `sync` every 15 min. |
+| `skill install\|uninstall\|show` | Installs the Claude Code skill built into the binary. |
 
-All commands take `-o table|json|csv` and `--home`. `--help` on any command
-explains it with examples.
+`status`, `watch` and `history` take `-l app=myapp` to select servers by
+label; in `history` it follows the role across rotations. All commands take
+`--home`, and `-o table|json|csv` (`watch`: table or json, one JSON object per
+refresh). `--help` on any command explains it with examples.
+
+## Reading the numbers
+
+- **CPU** is a share of all vCPUs: 100% means every core is busy. The Hetzner
+  console adds the cores up instead, so 90% here on 2 vCPUs is 180% there.
+  JSON carries both (`cpu`, `cpu_hetzner`). History divides by the vCPUs a
+  server had at the time, so a resize does not distort earlier days.
+- **Active** is the server a floating IP points at: in myapp, the one
+  receiving the traffic.
+- **Times:** tables use your Mac's time zone and name it (e.g. CET); JSON
+  timestamps are always UTC.
+- **`-`** means Hetzner returned no samples (e.g. a server created seconds
+  ago), not an idle server.
 
 ## Why `sync` matters
 
@@ -68,7 +93,8 @@ copy the history would end at every rotation. `sync` stores everything in
 | API tokens | macOS Keychain only (service `hcloud-metrics`, account = project) |
 | Project list | `<home>/projects.json` (names only) |
 | History | `<home>/metrics.db` |
-| Scheduled sync log | `<home>/sync.log` |
+| Scheduled sync log | `<home>/sync.log`, rotated to `sync.log.1` at 1 MB (about a month each) |
+| launchd's own output | `<home>/launchd.log` (only if the binary cannot start) |
 
 `<home>` defaults to `~/Library/Application Support/hcloud-metrics`. Set
 `--home` or `$HCLOUD_METRICS_HOME` to change it.
@@ -76,9 +102,16 @@ copy the history would end at every rotation. `sync` stores everything in
 ## Development
 
 ```bash
-make test    # go test -race ./...
-make lint    # gofmt + go vet
+brew bundle   # dev tools: golangci-lint, staticcheck, gosec, govulncheck, gitleaks
+make test     # go test -race ./...
+make check    # everything a pull request must pass
 make build
 ```
+
+`make check` runs gofmt and go vet, staticcheck, gosec, govulncheck,
+golangci-lint (`.golangci.yml`), `go test -race`, gitleaks over the whole
+history, and a check that every commit uses a GitHub no-reply email. In
+Claude Code the `pre-pr-checks` skill runs it before each pull request; Go
+code follows `.claude/rules/effective-go.md`.
 
 Design: `docs/superpowers/specs/2026-12-18-hcloud-metrics-design.md`.
