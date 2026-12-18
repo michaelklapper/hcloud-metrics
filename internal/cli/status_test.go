@@ -165,3 +165,23 @@ func TestStatusProjectErrorContinues(t *testing.T) {
 		t.Fatalf("out=%s err=%s", out, errOut)
 	}
 }
+
+func TestStatusMetricsErrorIsAWarning(t *testing.T) {
+	api := projectAPI{servers: web7, volumes: `[{"id":2,"name":"data","size":50,"server":7}]`}
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/servers/7/metrics" {
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"error":{"code":"unavailable","message":"try later"}}`)
+			return
+		}
+		api.handler(t)(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	out, errOut, err := run(t, env, "", "status")
+	if err != nil {
+		t.Fatalf("err = %v (a metrics failure of one server must not fail the project)", err)
+	}
+	if !regexpLine(out, "data", "myapp-staging-1") || !strings.Contains(errOut, "try later") {
+		t.Fatalf("out=%s\nerr=%s", out, errOut)
+	}
+}

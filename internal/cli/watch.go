@@ -159,6 +159,9 @@ func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok 
 		for _, f := range ps.Flags {
 			fmt.Fprintf(w, "FLAG %s: %s\n", f.Resource, f.Reason)
 		}
+		for _, warn := range ps.Warnings {
+			fmt.Fprintf(w, "WARN %s\n", warn)
+		}
 	}
 	fmt.Fprintln(w, "\nEVENTS:")
 	if len(events) == 0 {

@@ -95,3 +95,22 @@ func TestWatchIntervalMinimum(t *testing.T) {
 		t.Fatal("want error for --interval below 5s")
 	}
 }
+
+func TestWatchShowsServerWarnings(t *testing.T) {
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/servers/7/metrics" {
+			w.WriteHeader(503)
+			fmt.Fprint(w, `{"error":{"code":"unavailable","message":"metrics not ready"}}`)
+			return
+		}
+		projectAPI{servers: web7}.handler(t)(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "watch", "myapp-staging", "--ticks", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "myapp-staging-1") || !strings.Contains(out, "metrics not ready") {
+		t.Fatalf("out:\n%s", out)
+	}
+}

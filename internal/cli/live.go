@@ -98,8 +98,13 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 		case hetzner.IsNotFound(err):
 			ss.MetricsMissing = true
 			ps.Warnings = append(ps.Warnings, fmt.Sprintf("server %s (%d) disappeared while reading metrics", s.Name, s.ID))
+		case hetzner.IsUnauthorized(err) || hetzner.IsRateLimited(err) || ctx.Err() != nil:
+			return ps, err // affects the whole project
 		case err != nil:
-			return ps, err
+			// e.g. a server created seconds ago during a rotation: show the
+			// rest of the project instead of failing the whole refresh
+			ss.MetricsMissing = true
+			ps.Warnings = append(ps.Warnings, fmt.Sprintf("metrics for server %s (%d) unavailable: %v", s.Name, s.ID, err))
 		default:
 			cpu := analyze.Compute(analyze.NormalizeCPU(series["cpu"], s.Cores))
 			ss.CPU = toJSON(cpu)
