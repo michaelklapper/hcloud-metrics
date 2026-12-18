@@ -1,14 +1,12 @@
 # Homebrew formula. This repository doubles as its own tap:
 #
 #   brew tap michaelklapper/hcloud-metrics https://github.com/michaelklapper/hcloud-metrics
+#   brew trust --formula michaelklapper/hcloud-metrics/hcloud-metrics
 #   brew install hcloud-metrics
 #   hcloud-metrics skill install
 #
 # Upgrade with: brew update && brew upgrade hcloud-metrics
 # (--HEAD builds the latest commit on main instead of the latest tag.)
-#
-# The source is fetched with git, so this also works while the repository is
-# private: brew uses your normal git credentials.
 #
 # A release: tag vX.Y.Z on main, push the tag, then update url's tag and
 # revision below and push that commit.

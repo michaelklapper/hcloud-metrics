@@ -17,6 +17,7 @@ With Homebrew (this repository is its own tap):
 
 ```bash
 brew tap michaelklapper/hcloud-metrics https://github.com/michaelklapper/hcloud-metrics
+brew trust --formula michaelklapper/hcloud-metrics/hcloud-metrics   # Homebrew asks this for third-party taps
 brew install hcloud-metrics
 hcloud-metrics skill install       # the Claude Code skill, matching this version
 ```
