@@ -1,0 +1,156 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/schedule"
+	"github.com/spf13/cobra"
+)
+
+func init() { extraCommands = append(extraCommands, newScheduleCmd) }
+
+// Seams for tests.
+var (
+	runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	}
+	executable = func() (string, error) {
+		p, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(p)
+	}
+	launchAgentsDir = func() (string, error) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "LaunchAgents"), nil
+	}
+)
+
+func launchdDomain() string { return "gui/" + strconv.Itoa(os.Getuid()) }
+
+func plistPath() (string, error) {
+	dir, err := launchAgentsDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, schedule.Label+".plist"), nil
+}
+
+func newScheduleCmd(env *Env) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "schedule",
+		Short: "Run sync every 15 minutes in the background (macOS launchd)",
+		Long: `Installs a launchd agent for your user that runs "hcloud-metrics sync" every
+15 minutes and at login, so history keeps growing and survives server
+rotations without you thinking about it. While the Mac sleeps nothing runs;
+the next sync backfills the gap from Hetzner (up to 30 days back).
+
+The agent runs the installed binary (make install / go install), reads
+tokens from the Keychain like any other run, and logs to sync.log in the
+data directory. It carries no token.`,
+		Example: `  hcloud-metrics schedule install
+  hcloud-metrics schedule status
+  hcloud-metrics schedule uninstall`,
+	}
+	cmd.AddCommand(
+		&cobra.Command{
+			Use:   "install",
+			Short: "Install (or reinstall) the launchd agent and start it",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				bin, err := executable()
+				if err != nil {
+					return err
+				}
+				if err := schedule.CheckBinary(bin); err != nil {
+					return err
+				}
+				b, err := schedule.Plist(bin, env.Home, schedule.DefaultInterval)
+				if err != nil {
+					return err
+				}
+				path, err := plistPath()
+				if err != nil {
+					return err
+				}
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					return err
+				}
+				// unload a previous version; failing means it was not loaded
+				_, _ = runCommand(cmd.Context(), "launchctl", "bootout", launchdDomain()+"/"+schedule.Label)
+				if err := os.WriteFile(path, b, 0o644); err != nil {
+					return err
+				}
+				if out, err := runCommand(cmd.Context(), "launchctl", "bootstrap", launchdDomain(), path); err != nil {
+					return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
+				}
+				fmt.Fprintf(env.Out, "installed %s\nruns %s sync every %s; log: %s\n",
+					path, bin, schedule.DefaultInterval, schedule.LogPath(env.Home))
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "uninstall",
+			Short: "Stop and remove the launchd agent (history stays)",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				path, err := plistPath()
+				if err != nil {
+					return err
+				}
+				_, _ = runCommand(cmd.Context(), "launchctl", "bootout", launchdDomain()+"/"+schedule.Label)
+				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return err
+				}
+				fmt.Fprintln(env.Out, "removed the scheduled sync")
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "status",
+			Short: "Show whether the agent is loaded and the end of its log",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, args []string) error {
+				out, err := runCommand(cmd.Context(), "launchctl", "print", launchdDomain()+"/"+schedule.Label)
+				if err != nil {
+					fmt.Fprintln(env.Out, "loaded: no (run: hcloud-metrics schedule install)")
+				} else {
+					fmt.Fprintln(env.Out, "loaded: yes")
+					sc := bufio.NewScanner(strings.NewReader(string(out)))
+					for sc.Scan() {
+						l := strings.TrimSpace(sc.Text())
+						if strings.HasPrefix(l, "state =") || strings.HasPrefix(l, "last exit code =") || strings.HasPrefix(l, "runs =") {
+							fmt.Fprintln(env.Out, "  "+l)
+						}
+					}
+				}
+				log := schedule.LogPath(env.Home)
+				b, err := os.ReadFile(log)
+				if err != nil {
+					fmt.Fprintf(env.Out, "log %s: none yet\n", log)
+					return nil
+				}
+				lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+				fmt.Fprintf(env.Out, "last lines of %s:\n", log)
+				for _, l := range lines[max(0, len(lines)-5):] {
+					fmt.Fprintln(env.Out, "  "+l)
+				}
+				return nil
+			},
+		},
+	)
+	return cmd
+}
