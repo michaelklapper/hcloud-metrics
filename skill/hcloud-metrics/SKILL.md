@@ -1,6 +1,6 @@
 ---
 name: hcloud-metrics
-description: Checks Hetzner Cloud metrics for the myapp and shop projects with the hcloud-metrics CLI. Covers the current status during operations, a review of the last 30 days, and a live watch during deploys or server rotations, and finds CPU, disk, network, traffic and storage bottlenecks. Use when asked about server load, performance, bottlenecks, metrics, capacity, or to watch a deploy or rotation.
+description: Checks Hetzner Cloud metrics with the hcloud-metrics CLI. Covers the current status during operations, a review of the last 30 days, and a live watch during deploys or server rotations, and finds CPU, disk, network, traffic and storage bottlenecks. Use when asked about server load, performance, bottlenecks, metrics, capacity, or to watch a deploy or rotation.
 ---
 
 # hcloud-metrics
@@ -16,9 +16,13 @@ After an upgrade, `hcloud-metrics skill install` refreshes this skill.
 
 ## Projects
 
-One Hetzner project per environment, named `<app>-<env>`:
-`myapp-staging`, `myapp-production`, `shop-staging`,
-`shop-production`. Not all may exist yet. Start with:
+One Hetzner project per app and environment, named `<app>-<env>` (e.g.
+`myapp-staging`, `myapp-production`).
+
+**Read `PROJECTS.md` next to this file if it exists.** It holds the owner's
+own projects, labels and rotation procedure; it is private, not part of the
+public repository, and `skill install` never overwrites it. Where it differs
+from the generic rotation below, it wins. Start with:
 
 ```bash
 hcloud-metrics auth list
@@ -69,8 +73,8 @@ zone, named in `time_zone`. Give times to the owner in that zone.
   `hcloud-metrics watch <project> --ticks 6 --interval 15s -o json`. Each line
   is one refresh with the new `events`. Give the Bash call a timeout of
   180000 ms. Repeat the call between deploy steps.
-- Read the EVENTS in order. A healthy myapp rotation (myapp repo,
-  the deploy rotation script) looks like this:
+- Read the EVENTS in order. A typical blue/green rotation, with the role in
+  the `app` label, looks like this (PROJECTS.md may describe the real one):
   1. A new server `myapp-<env>-<YYYYMMDD-HHMMSS>` appears with
      `app=myapp-pending`.
   2. The volume moves to it.

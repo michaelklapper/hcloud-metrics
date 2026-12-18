@@ -1,10 +1,10 @@
 // Package selector parses and matches label selectors the way the hcloud CLI
 // writes them: comma-separated requirements, all of which must hold.
 //
-//	app=myapp      label app has value myapp
-//	app!=myapp     label app is missing or has another value
-//	app              label app is present
-//	!app             label app is missing
+//	app=myapp    label app has value myapp
+//	app!=myapp   label app is missing or has another value
+//	app          label app is present
+//	!app         label app is missing
 package selector
 
 import (

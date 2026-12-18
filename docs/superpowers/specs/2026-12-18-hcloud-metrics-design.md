@@ -10,15 +10,15 @@ A Go CLI that reads metrics from the owner's Hetzner Cloud projects so they can
 tool exists so a bottleneck can be found quickly when one appears. A Claude Code
 skill wraps it so Claude can run the checks and read the results.
 
-Projects: `myapp-staging` now; `myapp-production`, `shop-staging`,
-`shop-production` later. One Hetzner project per environment.
+Projects: several apps, one Hetzner project per app and environment
+(e.g. `myapp-staging`, `myapp-production`).
 
 ## Goals
 
 - Credentials only in the macOS Keychain (`zalando/go-keyring`), CLI built with cobra.
 - Descriptive `--help` on every command, with examples.
-- History that **survives server rotations**: myapp's blue/green rotation
-  (the deploy rotation script) deletes the old server,
+- History that **survives server rotations**: a blue/green rotation
+  deletes the old server,
   and Hetzner's metrics go with it. Hetzner also keeps metrics for 30 days only.
 - Live view during a rotation that follows servers by label, not ID.
 - Output as table (default), JSON or CSV.
@@ -27,7 +27,7 @@ Projects: `myapp-staging` now; `myapp-production`, `shop-staging`,
 
 - No writes to Hetzner. The tool only reads; tokens should be read-only.
 - No alerting, dashboards or always-on collector on a server (no Hetzner token
-  on any server; myapp's infra rules forbid it).
+  on any server).
 - No RAM metric: Hetzner's metrics API has none (cpu, disk, network only). The
   skill says so, so nobody reads "no flag" as "memory is fine".
 
@@ -103,7 +103,7 @@ and storage boxes. Raw 60 s samples kept 400 days (`sync --keep`), then pruned.
 ### Skill
 
 `skill/hcloud-metrics/SKILL.md` in this repo, linked into `~/.claude/skills/` by
-`make install` so it works from the myapp and shop repos. Tells Claude:
+`make install` so it works from every app repository. Tells Claude:
 which command for an ops check, a 30-day review, a rotation; run `sync` before
 `history`; how to read flags; CPU is normalized; no RAM metric; never print or
 ask for tokens in chat (the owner runs `auth set` in a separate terminal window — Claude Code's `!` prefix has no terminal to prompt in); read only.

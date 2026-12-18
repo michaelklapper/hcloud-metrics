@@ -75,7 +75,7 @@ up-to-date numbers.
 
 Each row is one server in one day/hour:
   ACTIVE         whether a floating IP pointed at the server (yes, part of the
-                 bucket, - = no, ? = not recorded); in myapp that is the
+                 bucket, - = no, ? = not recorded); with blue/green that is the
                  server receiving the traffic. Shown once sync has recorded
                  floating IPs.
   VCPUS          the server's vCPUs (2→4 when it was resized in that bucket)

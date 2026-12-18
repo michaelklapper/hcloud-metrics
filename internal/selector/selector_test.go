@@ -46,11 +46,11 @@ func TestMatchesEver(t *testing.T) {
 	for sel, want := range map[string]bool{
 		"app=myapp":             true,
 		"app=myapp,env=staging": true,
-		"env=production":          false,
-		"app":                     true,
-		"!app":                    false,
-		"!team":                   true,
-		"env!=staging":            false,
+		"env=production":        false,
+		"app":                   true,
+		"!app":                  false,
+		"!team":                 true,
+		"env!=staging":          false,
 		"app!=myapp":            true, // it also carried other values
 	} {
 		s, _ := Parse(sel)

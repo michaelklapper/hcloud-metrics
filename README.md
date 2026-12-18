@@ -1,7 +1,7 @@
 # hcloud-metrics
 
-`hcloud-metrics` is a read-only metrics CLI for Hetzner Cloud projects such as
-myapp-staging, myapp-production, shop-staging and shop-production.
+`hcloud-metrics` is a read-only metrics CLI for Hetzner Cloud projects, one
+project per app and environment (e.g. myapp-staging, myapp-production).
 It has three uses:
 
 - **Ops check:** what the servers are doing right now (`status`).
@@ -63,8 +63,8 @@ refresh). `--help` on any command explains it with examples.
   console adds the cores up instead, so 90% here on 2 vCPUs is 180% there.
   JSON carries both (`cpu`, `cpu_hetzner`). History divides by the vCPUs a
   server had at the time, so a resize does not distort earlier days.
-- **Active** is the server a floating IP points at: in myapp, the one
-  receiving the traffic.
+- **Active** is the server a floating IP points at: in a blue/green setup,
+  the one receiving the traffic.
 - **Times:** tables use your Mac's time zone and name it (e.g. CET); JSON
   timestamps are always UTC.
 - **`-`** means Hetzner returned no samples (e.g. a server created seconds
@@ -73,7 +73,7 @@ refresh). `--help` on any command explains it with examples.
 ## Why `sync` matters
 
 Hetzner keeps server metrics for 30 days, and deletes them together with the
-server. Myapp's blue/green rotation replaces the server, so without a local
+server. A blue/green rotation replaces the server, so without a local
 copy the history would end at every rotation. `sync` stores everything in
 `~/Library/Application Support/hcloud-metrics/metrics.db` (SQLite; kept for
 400 days, see `sync --keep`).
