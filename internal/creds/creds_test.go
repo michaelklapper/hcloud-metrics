@@ -122,3 +122,21 @@ func TestHomeLeavesExistingDirPermissions(t *testing.T) {
 		t.Fatalf("existing dir changed to %v", fi.Mode().Perm())
 	}
 }
+
+func TestKeychainErrorsSayWhatToDo(t *testing.T) {
+	keyring.MockInitWithError(errors.New("exit status 36"))
+	defer keyring.MockInit()
+	_, rerr := Token("myapp-staging")
+	werr := SetToken("myapp-staging", "t")
+	derr := DeleteToken("myapp-staging")
+	for name, err := range map[string]error{"read": rerr, "write": werr, "delete": derr} {
+		if err == nil {
+			t.Fatalf("%s: want error", name)
+		}
+		for _, want := range []string{"Keychain", "exit status 36", "security unlock-keychain", "Always Allow"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s error lacks %q: %v", name, want, err)
+			}
+		}
+	}
+}

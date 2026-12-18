@@ -12,8 +12,16 @@ import (
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
 )
 
-// liveStep is the metrics resolution asked for in status and watch.
+// liveStep is the finest metrics resolution asked for in status and watch.
 const liveStep = 10 * time.Second
+
+// liveStepFor returns liveStep, or a coarser whole-second step for long
+// windows, so a window always fits in one metrics request per server.
+func liveStepFor(window time.Duration) time.Duration {
+	n := time.Duration(hetzner.MaxSamples - 1)
+	step := ((window+n-1)/n + time.Second - 1).Truncate(time.Second)
+	return max(step, liveStep)
+}
 
 // statsJSON is analyze.Stats with JSON names.
 type statsJSON struct {
@@ -93,7 +101,7 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 		names[s.ID] = s.Name
 		ss := serverStatus{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.Cores,
 			TrafficOut: s.OutgoingTraffic, TrafficIn: s.IngoingTraffic, TrafficIncluded: s.IncludedTraffic}
-		series, err := c.Metrics(ctx, s.ID, now.Add(-window), now, liveStep)
+		series, err := c.Metrics(ctx, s.ID, now.Add(-window), now, liveStepFor(window))
 		switch {
 		case hetzner.IsNotFound(err):
 			ss.MetricsMissing = true
@@ -118,7 +126,7 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 				ps.Flags = append(ps.Flags, *f)
 			}
 		}
-		if f := analyze.RatioFlag(s.Name, "traffic", float64(s.OutgoingTraffic), float64(s.IncludedTraffic)); f != nil {
+		if f := analyze.TrafficFlag(s.Name, float64(s.OutgoingTraffic), float64(s.IncludedTraffic)); f != nil {
 			ps.Flags = append(ps.Flags, *f)
 		}
 		ps.Servers = append(ps.Servers, ss)
@@ -160,7 +168,7 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 			bs.UsedPct = float64(b.UsedBytes) / float64(b.CapacityBytes) * 100
 		}
 		ps.StorageBoxes = append(ps.StorageBoxes, bs)
-		if f := analyze.RatioFlag(b.Name, "storage", float64(b.UsedBytes), float64(b.CapacityBytes)); f != nil {
+		if f := analyze.StorageFlag(b.Name, float64(b.UsedBytes), float64(b.CapacityBytes)); f != nil {
 			ps.Flags = append(ps.Flags, *f)
 		}
 	}
@@ -177,10 +185,10 @@ func serverTable(projects []projectStatus) Table {
 			if s.MetricsMissing {
 				row = append(row, "-", "-", "-", "-", "-", "-", "-")
 			} else {
-				row = append(row, pct(s.CPU.Avg), pct(s.CPU.Max),
-					humanRate(s.DiskReadBps.Avg), humanRate(s.DiskWriteBps.Avg),
-					num(s.DiskReadIOPS.Avg)+"/"+num(s.DiskWriteIOPS.Avg),
-					humanRate(s.NetInBps.Avg), humanRate(s.NetOutBps.Avg))
+				row = append(row, stat(s.CPU, s.CPU.Avg, pct), stat(s.CPU, s.CPU.Max, pct),
+					stat(s.DiskReadBps, s.DiskReadBps.Avg, humanRate), stat(s.DiskWriteBps, s.DiskWriteBps.Avg, humanRate),
+					stat(s.DiskReadIOPS, s.DiskReadIOPS.Avg, num)+"/"+stat(s.DiskWriteIOPS, s.DiskWriteIOPS.Avg, num),
+					stat(s.NetInBps, s.NetInBps.Avg, humanRate), stat(s.NetOutBps, s.NetOutBps.Avg, humanRate))
 			}
 			traffic := humanBytes(float64(s.TrafficOut)) + " / " + humanBytes(float64(s.TrafficIncluded))
 			if s.TrafficIncluded > 0 {
@@ -190,6 +198,15 @@ func serverTable(projects []projectStatus) Table {
 		}
 	}
 	return t
+}
+
+// stat formats v, or "-" when the window held no samples (which is not the
+// same as an idle server).
+func stat(s statsJSON, v float64, f func(float64) string) string {
+	if s.N == 0 {
+		return "-"
+	}
+	return f(v)
 }
 
 func sortedLabelKeys(l map[string]string) []string {

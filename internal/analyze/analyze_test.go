@@ -84,15 +84,27 @@ func TestCPUFlag(t *testing.T) {
 	}
 }
 
-func TestRatioFlag(t *testing.T) {
-	if f := RatioFlag("box", "storage", 80, 100); f == nil || !strings.Contains(f.Reason, "80%") {
-		t.Fatalf("80/100 = %+v", f)
+func TestStorageFlag(t *testing.T) {
+	f := StorageFlag("backup", 850e9, 1000e9)
+	if f == nil || f.Reason != "storage box 85% full (850.0 GB of 1.0 TB; flagged from 80%)" {
+		t.Fatalf("850/1000 = %+v", f)
 	}
-	if f := RatioFlag("box", "storage", 79, 100); f != nil {
+	if f := StorageFlag("box", 79, 100); f != nil {
 		t.Fatalf("79/100 = %+v", f)
 	}
-	if f := RatioFlag("box", "storage", 10, 0); f != nil {
+	if f := StorageFlag("box", 10, 0); f != nil {
 		t.Fatalf("10/0 = %+v", f)
+	}
+}
+
+func TestTrafficFlag(t *testing.T) {
+	f := TrafficFlag("web-1", 17e12, 20e12)
+	want := "outgoing traffic this billing month 17.0 TB = 85% of the 20.0 TB included (flagged from 80%; more is billed extra)"
+	if f == nil || f.Metric != "traffic" || f.Reason != want {
+		t.Fatalf("TrafficFlag = %+v\nwant reason %q", f, want)
+	}
+	if f := TrafficFlag("web-1", 1e12, 20e12); f != nil {
+		t.Fatalf("5%% flagged: %+v", f)
 	}
 }
 

@@ -158,7 +158,7 @@ func TestSyncRateLimited(t *testing.T) {
 	c, st := setup(t, f)
 	now := time.Now().UTC().Truncate(time.Minute)
 	_, err := Sync(context.Background(), "p", c, st, now)
-	if err == nil || !strings.Contains(err.Error(), "rate limit low for p (remaining 10") {
+	if err == nil || !strings.Contains(err.Error(), "rate limit low (remaining 10") {
 		t.Fatalf("err = %v", err)
 	}
 	rows, _ := st.Servers("p", now.Add(-time.Hour), now)

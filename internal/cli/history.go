@@ -243,7 +243,7 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 		bt := trend[n]
 		bt.FirstUsed = max(bt.FirstUsed, 0)
 		rep.StorageBoxes = append(rep.StorageBoxes, *bt)
-		if f := analyze.RatioFlag(n, "storage", bt.LastUsed, bt.Capacity); f != nil {
+		if f := analyze.StorageFlag(n, bt.LastUsed, bt.Capacity); f != nil {
 			rep.Flags = append(rep.Flags, *f)
 		}
 	}

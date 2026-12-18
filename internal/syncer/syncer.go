@@ -126,8 +126,8 @@ func rateCheck(project string, c *hetzner.Client) error {
 }
 
 func rateErr(project string, c *hetzner.Client) error {
-	return fmt.Errorf("rate limit low for %s (remaining %d, resets %s); stopped, rows so far are kept",
-		project, c.Rate.Remaining, c.Rate.Reset.Local().Format("15:04"))
+	return fmt.Errorf("rate limit low (remaining %d, resets %s); stopped, rows so far are kept",
+		c.Rate.Remaining, c.Rate.Reset.Local().Format("15:04"))
 }
 
 func wrap(project string, c *hetzner.Client, err error) error {
@@ -135,7 +135,7 @@ func wrap(project string, c *hetzner.Client, err error) error {
 	case hetzner.IsRateLimited(err):
 		return rateErr(project, c)
 	case hetzner.IsUnauthorized(err):
-		return fmt.Errorf("%s: token rejected by Hetzner; run: hcloud-metrics auth set %s", project, project)
+		return fmt.Errorf("token rejected by Hetzner; run: hcloud-metrics auth set %s", project)
 	}
-	return fmt.Errorf("%s: %w", project, err)
+	return err
 }

@@ -74,7 +74,7 @@ func TestStatusNoServers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"no servers", "backup", "85%", "storage at 85%"} {
+	for _, want := range []string{"no servers", "backup", "85%", "storage box 85% full"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -183,5 +183,52 @@ func TestStatusMetricsErrorIsAWarning(t *testing.T) {
 	}
 	if !regexpLine(out, "data", "myapp-staging-1") || !strings.Contains(errOut, "try later") {
 		t.Fatalf("out=%s\nerr=%s", out, errOut)
+	}
+}
+
+func TestStatusRejectsWindowOutsideRange(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	for _, w := range []string{"0s", "30s", "721h"} {
+		if _, _, err := run(t, env, "", "status", "--window", w); err == nil || !strings.Contains(err.Error(), "--window") {
+			t.Errorf("--window %s: err = %v, want a --window error", w, err)
+		}
+	}
+}
+
+func TestStatusLongWindowCostsOneMetricsRequest(t *testing.T) {
+	calls := 0
+	api := projectAPI{servers: web7}.handler(t)
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/metrics") {
+			calls++
+		}
+		api(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	if _, _, err := run(t, env, "", "status", "--window", "24h"); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("metrics requests = %d, want 1 (step must grow with the window)", calls)
+	}
+}
+
+func TestStatusNoSamplesShowsDashNotZero(t *testing.T) {
+	api := projectAPI{servers: web7}.handler(t)
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/metrics") {
+			fmt.Fprint(w, `{"metrics":{"time_series":{}}}`)
+			return
+		}
+		api(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexpLine(out, "myapp-staging-1", "0.0%") {
+		t.Fatalf("no samples must not look like an idle server:\n%s", out)
 	}
 }

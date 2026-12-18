@@ -47,7 +47,7 @@ func Token(project string) (string, error) {
 		return "", fmt.Errorf("project %q has no token in the Keychain; run: hcloud-metrics auth set %s: %w", project, project, ErrNoToken)
 	}
 	if err != nil {
-		return "", fmt.Errorf("keychain read for %q: %w", project, err)
+		return "", keychainErr("read the token for", project, err)
 	}
 	return tok, nil
 }
@@ -55,7 +55,7 @@ func Token(project string) (string, error) {
 // SetToken stores (or replaces) the token for project.
 func SetToken(project, token string) error {
 	if err := keyring.Set(Service, project, token); err != nil {
-		return fmt.Errorf("keychain write for %q: %w", project, err)
+		return keychainErr("store the token for", project, err)
 	}
 	return nil
 }
@@ -64,9 +64,19 @@ func SetToken(project, token string) error {
 func DeleteToken(project string) error {
 	err := keyring.Delete(Service, project)
 	if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-		return fmt.Errorf("keychain delete for %q: %w", project, err)
+		return keychainErr("delete the token for", project, err)
 	}
 	return nil
+}
+
+// keychainErr explains a Keychain failure other than "no such entry".
+func keychainErr(action, project string, err error) error {
+	return fmt.Errorf(`could not %s %q in the macOS Keychain: %w
+  - Keychain locked (after sleep, or in an SSH session)? Unlock it:
+      security unlock-keychain ~/Library/Keychains/login.keychain-db
+  - Clicked "Deny" on the Keychain prompt? Run the command again and choose
+    "Always Allow".
+  - Keychain Access → login → search "hcloud-metrics" shows the stored entries`, action, project, err)
 }
 
 // Home resolves the data directory: flag, then $HCLOUD_METRICS_HOME, then

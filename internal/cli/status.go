@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
 	"github.com/spf13/cobra"
 )
 
@@ -16,7 +17,7 @@ func init() { extraCommands = append(extraCommands, newStatusCmd) }
 const noRAMNote = "note: Hetzner reports no RAM metric — if the app is slow but CPU, disk and network look fine, check memory on the server"
 
 func newStatusCmd(env *Env) *cobra.Command {
-	var window time.Duration
+	var windowFlag string
 	cmd := &cobra.Command{
 		Use:   "status [project...]",
 		Short: "Show the current state: servers, volumes, floating IPs, storage boxes, flags",
@@ -25,7 +26,10 @@ func newStatusCmd(env *Env) *cobra.Command {
   servers        CPU (percent of the whole server, all cores), disk throughput
                  and IOPS, network throughput — average and maximum over the
                  last --window — plus outgoing traffic against the included
-                 traffic of the billing period
+                 traffic of the billing period. "-" means Hetzner returned
+                 no samples for the window (e.g. a server created seconds ago).
+                 Windows up to ~80 min use 10 s samples; longer ones use
+                 coarser samples so each server costs one API request.
   volumes        size and which server they are attached to
   floating ips   which server they point at
   storage boxes  used space against capacity
@@ -42,6 +46,10 @@ is reported on stderr and the others are still shown; exit code 1 then.
   hcloud-metrics status -o json | jq '.projects[].flags'`,
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			window, err := parseWindow(windowFlag)
+			if err != nil {
+				return err
+			}
 			projects, err := projectsOrAll(args, env.registry())
 			if err != nil {
 				return err
@@ -78,8 +86,21 @@ is reported on stderr and the others are still shown; exit code 1 then.
 			return nil
 		},
 	}
-	cmd.Flags().DurationVar(&window, "window", 10*time.Minute, "metrics window for averages and maxima")
+	cmd.Flags().StringVar(&windowFlag, "window", "10m", "metrics window for averages and maxima, 1m to 30d (e.g. 10m, 2h, 7d)")
 	return cmd
+}
+
+// parseWindow reads --window: at least a minute (a few samples), at most
+// Hetzner's 30-day retention.
+func parseWindow(s string) (time.Duration, error) {
+	w, err := parseSpan(s)
+	if err == nil && (w < time.Minute || w > hetzner.Retention) {
+		err = fmt.Errorf("%s is outside 1m to 30d (Hetzner keeps 30 days of metrics)", s)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("--window: %w", err)
+	}
+	return w, nil
 }
 
 func renderStatus(w io.Writer, format string, now time.Time, window time.Duration, results []projectStatus) error {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/units"
 )
 
 // Table is the row form of a command's output (table and csv formats).
@@ -50,19 +52,7 @@ func Render(w io.Writer, format string, t Table, jsonValue any) error {
 }
 
 // humanBytes formats a byte count with SI units (kB, MB, GB, TB).
-func humanBytes(b float64) string {
-	if b < 1000 {
-		return fmt.Sprintf("%.0f B", b)
-	}
-	units := []string{"kB", "MB", "GB", "TB", "PB"}
-	v := b
-	i := -1
-	for v >= 1000 && i < len(units)-1 {
-		v /= 1000
-		i++
-	}
-	return fmt.Sprintf("%.1f %s", v, units[i])
-}
+func humanBytes(b float64) string { return units.Bytes(b) }
 
 // humanRate formats bytes per second.
 func humanRate(b float64) string { return humanBytes(b) + "/s" }

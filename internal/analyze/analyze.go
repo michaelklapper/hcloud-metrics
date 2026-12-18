@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/units"
 )
 
 // Threshold is the percentage at which CPU, traffic and storage are flagged.
@@ -105,16 +106,35 @@ func CPUFlag(resource string, s Stats) *Flag {
 	return &Flag{Resource: resource, Metric: "cpu", Reason: fmt.Sprintf("cpu p95 %.1f%% ≥ %.0f%%", s.P95, Threshold)}
 }
 
-// RatioFlag flags used/total at or above Threshold percent.
-func RatioFlag(resource, metric string, used, total float64) *Flag {
-	if total <= 0 {
+// StorageFlag flags a storage box that is at least Threshold percent full.
+func StorageFlag(resource string, used, capacity float64) *Flag {
+	pct, ok := atLeast(used, capacity)
+	if !ok {
 		return nil
+	}
+	return &Flag{Resource: resource, Metric: "storage", Reason: fmt.Sprintf(
+		"storage box %.0f%% full (%s of %s; flagged from %.0f%%)", pct, units.Bytes(used), units.Bytes(capacity), Threshold)}
+}
+
+// TrafficFlag flags a server whose outgoing traffic this billing month is at
+// least Threshold percent of the traffic included in its price. Hetzner bills
+// only outgoing traffic beyond the included amount.
+func TrafficFlag(resource string, outgoing, included float64) *Flag {
+	pct, ok := atLeast(outgoing, included)
+	if !ok {
+		return nil
+	}
+	return &Flag{Resource: resource, Metric: "traffic", Reason: fmt.Sprintf(
+		"outgoing traffic this billing month %s = %.0f%% of the %s included (flagged from %.0f%%; more is billed extra)",
+		units.Bytes(outgoing), pct, units.Bytes(included), Threshold)}
+}
+
+func atLeast(used, total float64) (float64, bool) {
+	if total <= 0 {
+		return 0, false
 	}
 	pct := used / total * 100
-	if pct < Threshold {
-		return nil
-	}
-	return &Flag{Resource: resource, Metric: metric, Reason: fmt.Sprintf("%s at %.0f%% of capacity (≥ %.0f%%)", metric, pct, Threshold)}
+	return pct, pct >= Threshold
 }
 
 // SpikeFlags flags buckets whose p95 is above SpikeFactor × the median of all
