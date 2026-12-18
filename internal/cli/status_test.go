@@ -1,0 +1,167 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// projectAPI is a fake Hetzner project: servers JSON, storage boxes JSON and a
+// cpu value returned for every metrics call.
+type projectAPI struct {
+	servers, volumes, fips, boxes string
+	cpu                           string
+	goneMetrics                   map[string]bool
+}
+
+func (p projectAPI) handler(t *testing.T) http.HandlerFunc {
+	or := func(s, def string) string {
+		if s == "" {
+			return def
+		}
+		return s
+	}
+	page := `,"meta":{"pagination":{"next_page":null}}}`
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("RateLimit-Limit", "3600")
+		w.Header().Set("RateLimit-Remaining", "3000")
+		switch r.URL.Path {
+		case "/servers":
+			fmt.Fprint(w, `{"servers":`+or(p.servers, "[]")+page)
+		case "/volumes":
+			fmt.Fprint(w, `{"volumes":`+or(p.volumes, "[]")+page)
+		case "/floating_ips":
+			fmt.Fprint(w, `{"floating_ips":`+or(p.fips, "[]")+page)
+		case "/storage_boxes":
+			fmt.Fprint(w, `{"storage_boxes":`+or(p.boxes, "[]")+page)
+		default:
+			if p.goneMetrics[r.URL.Path] {
+				w.WriteHeader(404)
+				fmt.Fprint(w, `{"error":{"code":"not_found","message":"gone"}}`)
+				return
+			}
+			fmt.Fprintf(w, `{"metrics":{"time_series":{
+			  "cpu":{"values":[[1797508800,"%[1]s"],[1797508860,"%[1]s"]]},
+			  "disk.0.bandwidth.write":{"values":[[1797508800,"2000000"]]},
+			  "network.0.bandwidth.out":{"values":[[1797508800,"1500"]]}}}}`, or(p.cpu, "10"))
+		}
+	}
+}
+
+const web7 = `[{"id":7,"name":"myapp-staging-1","status":"running","server_type":{"cores":2},
+  "labels":{"env":"staging","app":"myapp"},"included_traffic":20000000000000,"outgoing_traffic":12300000000}]`
+
+func TestStatusFlagsHighCPU(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7, cpu: "180"}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status", "myapp-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"myapp-staging-1", "90.0%", "2.0 MB/s", "12.3 GB / 20.0 TB", "FLAGS", "cpu p95 90.0%", "no RAM metric"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestStatusNoServers(t *testing.T) {
+	env := testEnv(t, projectAPI{boxes: `[{"id":9,"name":"backup","storage_box_type":{"size":1000},"stats":{"size":850}}]`}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"no servers", "backup", "85%", "storage at 85%"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestStatusFloatingIPTarget(t *testing.T) {
+	env := testEnv(t, projectAPI{
+		servers: web7,
+		fips:    `[{"id":1,"name":"main","ip":"203.0.113.5","server":7}]`,
+		volumes: `[{"id":2,"name":"data","size":50,"server":7},{"id":3,"name":"old","size":10,"server":null}]`,
+	}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status", "myapp-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "203.0.113.5") || !regexpLine(out, "203.0.113.5", "myapp-staging-1") {
+		t.Errorf("floating ip target missing:\n%s", out)
+	}
+	if !regexpLine(out, "data", "myapp-staging-1") || !regexpLine(out, "old", "detached") {
+		t.Errorf("volume attachment missing:\n%s", out)
+	}
+}
+
+// regexpLine reports whether one output line contains both a and b.
+func regexpLine(out, a, b string) bool {
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, a) && strings.Contains(l, b) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestStatusServerGoneDuringStatus(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7, goneMetrics: map[string]bool{"/servers/7/metrics": true}}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, errOut, err := run(t, env, "", "status")
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(out, "myapp-staging-1") || !strings.Contains(errOut, "disappeared") {
+		t.Fatalf("out=%s err=%s", out, errOut)
+	}
+}
+
+func TestStatusJSON(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7, cpu: "40"}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		CollectedAt string `json:"collected_at"`
+		Projects    []struct {
+			Name    string `json:"name"`
+			Servers []struct {
+				Name string `json:"name"`
+				CPU  struct {
+					Avg float64 `json:"avg"`
+				} `json:"cpu"`
+			} `json:"servers"`
+			Volumes      []any `json:"volumes"`
+			FloatingIPs  []any `json:"floating_ips"`
+			StorageBoxes []any `json:"storage_boxes"`
+			Flags        []any `json:"flags"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+	if got.CollectedAt == "" || len(got.Projects) != 1 || got.Projects[0].Servers[0].CPU.Avg != 20 {
+		t.Fatalf("parsed = %+v", got)
+	}
+}
+
+func TestStatusProjectErrorContinues(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	env.registry().Add("shop-staging") // no token
+	out, errOut, err := run(t, env, "", "status")
+	if err == nil {
+		t.Fatal("want exit error when a project fails")
+	}
+	if !strings.Contains(out, "myapp-staging-1") || !strings.Contains(errOut, "ERROR shop-staging") {
+		t.Fatalf("out=%s err=%s", out, errOut)
+	}
+}

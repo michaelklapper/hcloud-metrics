@@ -1,0 +1,150 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+func init() { extraCommands = append(extraCommands, newStatusCmd) }
+
+const noRAMNote = "note: Hetzner reports no RAM metric — if the app is slow but CPU, disk and network look fine, check memory on the server"
+
+func newStatusCmd(env *Env) *cobra.Command {
+	var window time.Duration
+	cmd := &cobra.Command{
+		Use:   "status [project...]",
+		Short: "Show the current state: servers, volumes, floating IPs, storage boxes, flags",
+		Long: `Reads the current state straight from Hetzner (not from the local history):
+
+  servers        CPU (percent of the whole server, all cores), disk throughput
+                 and IOPS, network throughput — average and maximum over the
+                 last --window — plus outgoing traffic against the included
+                 traffic of the billing period
+  volumes        size and which server they are attached to
+  floating ips   which server they point at
+  storage boxes  used space against capacity
+
+FLAGS lists bottleneck signals: CPU p95 ≥ 80 %, traffic ≥ 80 % of included,
+storage box ≥ 80 % full. Hetzner has no RAM metric.
+
+Without arguments all registered projects are shown. A project that fails
+is reported on stderr and the others are still shown; exit code 1 then.
+-o csv prints the server table only.`,
+		Example: `  hcloud-metrics status
+  hcloud-metrics status myapp-staging
+  hcloud-metrics status myapp-production --window 30m
+  hcloud-metrics status -o json | jq '.projects[].flags'`,
+		ValidArgsFunction: completeProjects(env),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projects, err := projectsOrAll(args, env.registry())
+			if err != nil {
+				return err
+			}
+			now := env.Now().UTC()
+			var results []projectStatus
+			failed := 0
+			for _, p := range projects {
+				c, err := clientFor(env, p)
+				if err != nil {
+					fmt.Fprintf(env.Err, "ERROR %s: %v\n", p, err)
+					failed++
+					continue
+				}
+				ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
+				ps, err := collectLive(ctx, c, p, now, window)
+				cancel()
+				if err != nil {
+					fmt.Fprintf(env.Err, "ERROR %s: %v\n", p, describeErr(p, err))
+					failed++
+					continue
+				}
+				for _, w := range ps.Warnings {
+					fmt.Fprintf(env.Err, "WARN %s: %s\n", p, w)
+				}
+				results = append(results, ps)
+			}
+			if err := renderStatus(env.Out, env.Format, now, window, results); err != nil {
+				return err
+			}
+			if failed > 0 {
+				return fmt.Errorf("%d of %d projects failed", failed, len(projects))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().DurationVar(&window, "window", 10*time.Minute, "metrics window for averages and maxima")
+	return cmd
+}
+
+func renderStatus(w io.Writer, format string, now time.Time, window time.Duration, results []projectStatus) error {
+	switch strings.ToLower(format) {
+	case "json":
+		if results == nil {
+			results = []projectStatus{}
+		}
+		return Render(w, format, Table{}, map[string]any{
+			"collected_at": now.Format(time.RFC3339), "window": window.String(), "projects": results})
+	case "csv":
+		return Render(w, format, serverTable(results), nil)
+	case "table", "":
+	default:
+		return Render(w, format, Table{}, nil) // reports the unknown format
+	}
+
+	fmt.Fprintf(w, "status at %s (metrics: last %s)\n\n", now.Local().Format("2006-01-02 15:04:05"), window)
+	hasServers := false
+	for _, p := range results {
+		if len(p.Servers) == 0 {
+			fmt.Fprintf(w, "%s: no servers\n", p.Name)
+		} else {
+			hasServers = true
+		}
+	}
+	if hasServers {
+		if err := Render(w, "table", serverTable(results), nil); err != nil {
+			return err
+		}
+	}
+
+	vt := Table{Columns: []string{"project", "volume", "size", "attached_to"}}
+	ft := Table{Columns: []string{"project", "floating_ip", "name", "points_to"}}
+	bt := Table{Columns: []string{"project", "storage_box", "used", "capacity", "used_%"}}
+	var flags []string
+	for _, p := range results {
+		for _, v := range p.Volumes {
+			vt.Rows = append(vt.Rows, []string{p.Name, v.Name, strconv.Itoa(v.SizeGB) + " GB", v.Server})
+		}
+		for _, f := range p.FloatingIPs {
+			ft.Rows = append(ft.Rows, []string{p.Name, f.IP, f.Name, f.Server})
+		}
+		for _, b := range p.StorageBoxes {
+			bt.Rows = append(bt.Rows, []string{p.Name, b.Name, humanBytes(float64(b.UsedBytes)), humanBytes(float64(b.CapacityBytes)), fmt.Sprintf("%.0f%%", b.UsedPct)})
+		}
+		for _, f := range p.Flags {
+			flags = append(flags, fmt.Sprintf("  %s / %s: %s", p.Name, f.Resource, f.Reason))
+		}
+	}
+	for _, sec := range []Table{vt, ft, bt} {
+		if len(sec.Rows) > 0 {
+			fmt.Fprintln(w)
+			if err := Render(w, "table", sec, nil); err != nil {
+				return err
+			}
+		}
+	}
+	fmt.Fprintln(w)
+	if len(flags) == 0 {
+		fmt.Fprintln(w, "FLAGS: no flags")
+	} else {
+		fmt.Fprintln(w, "FLAGS:")
+		fmt.Fprintln(w, strings.Join(flags, "\n"))
+	}
+	fmt.Fprintln(w, noRAMNote)
+	return nil
+}

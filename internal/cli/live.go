@@ -1,0 +1,186 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/analyze"
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+)
+
+// liveStep is the metrics resolution asked for in status and watch.
+const liveStep = 10 * time.Second
+
+// statsJSON is analyze.Stats with JSON names.
+type statsJSON struct {
+	Avg float64 `json:"avg"`
+	P95 float64 `json:"p95"`
+	Max float64 `json:"max"`
+	N   int     `json:"samples"`
+}
+
+func toJSON(s analyze.Stats) statsJSON {
+	return statsJSON{Avg: s.Avg, P95: s.P95, Max: s.Max, N: s.Count}
+}
+
+type serverStatus struct {
+	ID              int64             `json:"id"`
+	Name            string            `json:"name"`
+	Status          string            `json:"status"`
+	Labels          map[string]string `json:"labels"`
+	Cores           int               `json:"cores"`
+	MetricsMissing  bool              `json:"metrics_missing,omitempty"`
+	CPU             statsJSON         `json:"cpu"`
+	DiskReadBps     statsJSON         `json:"disk_read_bytes_per_s"`
+	DiskWriteBps    statsJSON         `json:"disk_write_bytes_per_s"`
+	DiskReadIOPS    statsJSON         `json:"disk_read_iops"`
+	DiskWriteIOPS   statsJSON         `json:"disk_write_iops"`
+	NetInBps        statsJSON         `json:"net_in_bytes_per_s"`
+	NetOutBps       statsJSON         `json:"net_out_bytes_per_s"`
+	TrafficOut      int64             `json:"traffic_outgoing_bytes"`
+	TrafficIn       int64             `json:"traffic_ingoing_bytes"`
+	TrafficIncluded int64             `json:"traffic_included_bytes"`
+}
+
+type volumeStatus struct {
+	Name     string `json:"name"`
+	SizeGB   int    `json:"size_gb"`
+	ServerID *int64 `json:"server_id"`
+	Server   string `json:"server"`
+}
+
+type fipStatus struct {
+	Name     string `json:"name"`
+	IP       string `json:"ip"`
+	ServerID *int64 `json:"server_id"`
+	Server   string `json:"server"`
+}
+
+type boxStatus struct {
+	Name          string  `json:"name"`
+	UsedBytes     int64   `json:"used_bytes"`
+	CapacityBytes int64   `json:"capacity_bytes"`
+	UsedPct       float64 `json:"used_pct"`
+}
+
+type projectStatus struct {
+	Name         string            `json:"name"`
+	Servers      []serverStatus    `json:"servers"`
+	Volumes      []volumeStatus    `json:"volumes"`
+	FloatingIPs  []fipStatus       `json:"floating_ips"`
+	StorageBoxes []boxStatus       `json:"storage_boxes"`
+	Flags        []analyze.Flag    `json:"flags"`
+	Warnings     []string          `json:"warnings,omitempty"`
+	Rate         hetzner.RateLimit `json:"-"`
+}
+
+// collectLive reads the project's current state, with metrics over the last window.
+func collectLive(ctx context.Context, c *hetzner.Client, project string, now time.Time, window time.Duration) (projectStatus, error) {
+	ps := projectStatus{Name: project, Servers: []serverStatus{}, Volumes: []volumeStatus{}, FloatingIPs: []fipStatus{}, StorageBoxes: []boxStatus{}, Flags: []analyze.Flag{}}
+	servers, err := c.Servers(ctx)
+	if err != nil {
+		return ps, err
+	}
+	slices.SortFunc(servers, func(a, b hetzner.Server) int { return strings.Compare(a.Name, b.Name) })
+	names := map[int64]string{}
+	for _, s := range servers {
+		names[s.ID] = s.Name
+		ss := serverStatus{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.Cores,
+			TrafficOut: s.OutgoingTraffic, TrafficIn: s.IngoingTraffic, TrafficIncluded: s.IncludedTraffic}
+		series, err := c.Metrics(ctx, s.ID, now.Add(-window), now, liveStep)
+		switch {
+		case hetzner.IsNotFound(err):
+			ss.MetricsMissing = true
+			ps.Warnings = append(ps.Warnings, fmt.Sprintf("server %s (%d) disappeared while reading metrics", s.Name, s.ID))
+		case err != nil:
+			return ps, err
+		default:
+			cpu := analyze.Compute(analyze.NormalizeCPU(series["cpu"], s.Cores))
+			ss.CPU = toJSON(cpu)
+			ss.DiskReadBps = toJSON(analyze.Compute(series["disk.0.bandwidth.read"]))
+			ss.DiskWriteBps = toJSON(analyze.Compute(series["disk.0.bandwidth.write"]))
+			ss.DiskReadIOPS = toJSON(analyze.Compute(series["disk.0.iops.read"]))
+			ss.DiskWriteIOPS = toJSON(analyze.Compute(series["disk.0.iops.write"]))
+			ss.NetInBps = toJSON(analyze.Compute(series["network.0.bandwidth.in"]))
+			ss.NetOutBps = toJSON(analyze.Compute(series["network.0.bandwidth.out"]))
+			if f := analyze.CPUFlag(s.Name, cpu); f != nil {
+				ps.Flags = append(ps.Flags, *f)
+			}
+		}
+		if f := analyze.RatioFlag(s.Name, "traffic", float64(s.OutgoingTraffic), float64(s.IncludedTraffic)); f != nil {
+			ps.Flags = append(ps.Flags, *f)
+		}
+		ps.Servers = append(ps.Servers, ss)
+	}
+	serverName := func(id *int64) string {
+		if id == nil {
+			return "detached"
+		}
+		if n, ok := names[*id]; ok {
+			return n
+		}
+		return "#" + strconv.FormatInt(*id, 10)
+	}
+
+	vols, err := c.Volumes(ctx)
+	if err != nil {
+		return ps, err
+	}
+	for _, v := range vols {
+		ps.Volumes = append(ps.Volumes, volumeStatus{Name: v.Name, SizeGB: v.SizeGB, ServerID: v.ServerID, Server: serverName(v.ServerID)})
+	}
+	fips, err := c.FloatingIPs(ctx)
+	if err != nil {
+		return ps, err
+	}
+	for _, f := range fips {
+		ps.FloatingIPs = append(ps.FloatingIPs, fipStatus{Name: f.Name, IP: f.IP, ServerID: f.ServerID, Server: serverName(f.ServerID)})
+	}
+	boxes, err := c.StorageBoxes(ctx)
+	switch {
+	case hetzner.IsForbidden(err) || hetzner.IsNotFound(err):
+		ps.Warnings = append(ps.Warnings, "storage boxes not readable with this token")
+	case err != nil:
+		return ps, err
+	}
+	for _, b := range boxes {
+		bs := boxStatus{Name: b.Name, UsedBytes: b.UsedBytes, CapacityBytes: b.CapacityBytes}
+		if b.CapacityBytes > 0 {
+			bs.UsedPct = float64(b.UsedBytes) / float64(b.CapacityBytes) * 100
+		}
+		ps.StorageBoxes = append(ps.StorageBoxes, bs)
+		if f := analyze.RatioFlag(b.Name, "storage", float64(b.UsedBytes), float64(b.CapacityBytes)); f != nil {
+			ps.Flags = append(ps.Flags, *f)
+		}
+	}
+	ps.Rate = c.Rate
+	return ps, nil
+}
+
+// serverTable is the per-server table shared by status and watch.
+func serverTable(projects []projectStatus) Table {
+	t := Table{Columns: []string{"project", "server", "status", "cpu_avg", "cpu_max", "disk_r", "disk_w", "iops_r/w", "net_in", "net_out", "traffic"}}
+	for _, p := range projects {
+		for _, s := range p.Servers {
+			row := []string{p.Name, s.Name, s.Status}
+			if s.MetricsMissing {
+				row = append(row, "-", "-", "-", "-", "-", "-", "-")
+			} else {
+				row = append(row, pct(s.CPU.Avg), pct(s.CPU.Max),
+					humanRate(s.DiskReadBps.Avg), humanRate(s.DiskWriteBps.Avg),
+					num(s.DiskReadIOPS.Avg)+"/"+num(s.DiskWriteIOPS.Avg),
+					humanRate(s.NetInBps.Avg), humanRate(s.NetOutBps.Avg))
+			}
+			traffic := humanBytes(float64(s.TrafficOut)) + " / " + humanBytes(float64(s.TrafficIncluded))
+			if s.TrafficIncluded > 0 {
+				traffic += fmt.Sprintf(" (%.0f%%)", float64(s.TrafficOut)/float64(s.TrafficIncluded)*100)
+			}
+			t.Rows = append(t.Rows, append(row, traffic))
+		}
+	}
+	return t
+}

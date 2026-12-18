@@ -148,3 +148,14 @@ func completeProjects(env *Env) func(*cobra.Command, []string, string) ([]string
 		return list, cobra.ShellCompDirectiveNoFileComp
 	}
 }
+
+// describeErr turns API errors into advice the user can act on.
+func describeErr(project string, err error) error {
+	switch {
+	case hetzner.IsUnauthorized(err):
+		return fmt.Errorf("token rejected by Hetzner; run: hcloud-metrics auth set %s", project)
+	case hetzner.IsRateLimited(err):
+		return fmt.Errorf("Hetzner rate limit reached; try again later: %w", err)
+	}
+	return err
+}
