@@ -101,6 +101,9 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 	var prev *watch.State
 	var events []watch.Event
 	period := interval
+	if clear {
+		fmt.Fprint(env.Out, "\033[2J") // start on an empty screen; frames then redraw in place
+	}
 	for i := 0; ticks == 0 || i < ticks; i++ {
 		if stopped(ctx) {
 			return nil
@@ -165,19 +168,63 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			if err := json.NewEncoder(env.Out).Encode(tick); err != nil {
 				return err
 			}
-		} else {
+		}
+		draw := func(left time.Duration) {
+			var b strings.Builder
+			drawWatch(&b, project, now, ps, err == nil, events, problem, c.Rate, left, slow, waitUntil)
+			out := b.String()
 			if clear {
-				fmt.Fprint(env.Out, "\033[H\033[2J")
+				out = terminalFrame(out)
 			}
-			drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow, waitUntil)
+			fmt.Fprint(env.Out, out)
+		}
+		if !jsonOut {
+			draw(period)
 		}
 
 		if ticks != 0 && i == ticks-1 {
 			break
 		}
-		env.Sleep(ctx, period)
+		if clear {
+			countdown(ctx, env.Sleep, period, draw)
+		} else {
+			env.Sleep(ctx, period)
+		}
 	}
 	return nil
+}
+
+// countdown sleeps for d in steps of up to a second and calls show with the
+// time left after each step but the last, so the footer can count down.
+// The first step takes any fraction of a second, so every later number on
+// screen is a whole second.
+func countdown(ctx context.Context, sleep func(context.Context, time.Duration), d time.Duration, show func(left time.Duration)) {
+	for left := d; left > 0; {
+		step := left % time.Second
+		if step == 0 {
+			step = time.Second
+		}
+		sleep(ctx, step)
+		left -= step
+		if left <= 0 || stopped(ctx) {
+			return
+		}
+		show(left)
+	}
+}
+
+// secondsLeft rounds d up to whole seconds: a countdown shows 1s, not 0s,
+// until the refresh starts.
+func secondsLeft(d time.Duration) time.Duration {
+	return (d + time.Second - 1).Truncate(time.Second)
+}
+
+// terminalFrame turns a drawn screen into one that overwrites the previous
+// one in place: cursor home, each line cleared to its end (the countdown
+// shortens the footer), and the rest of the screen cleared. Unlike clearing
+// the whole screen each second, this does not flicker.
+func terminalFrame(s string) string {
+	return "\033[H" + strings.ReplaceAll(s, "\n", "\033[K\n") + "\033[J"
 }
 
 // stopped reports whether the user ended the watch (Ctrl-C): a normal end,
@@ -232,7 +279,9 @@ func stateOf(ps projectStatus) watch.State {
 	return st
 }
 
-func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, period time.Duration, slow bool, waitUntil time.Time) {
+// drawWatch draws one screen of the watch; left is the time until the next
+// refresh.
+func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, left time.Duration, slow bool, waitUntil time.Time) {
 	fmt.Fprintf(w, "watch %s · %s · metrics: last %s\n\n", project, now.Local().Format("15:04:05 MST"), watchWindow)
 	if ok {
 		if len(ps.Servers) == 0 {
@@ -271,15 +320,21 @@ func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok 
 	if problem != "" {
 		fmt.Fprintf(w, "last refresh failed: %s\n", problem)
 	}
-	footer := fmt.Sprintf("rate limit %d/%d · next refresh in %s · Ctrl-C to stop", rate.Remaining, rate.Limit, period)
-	switch {
-	case !waitUntil.IsZero():
-		footer = fmt.Sprintf("rate limit used up — waiting until %s, when Hetzner has refilled enough for a refresh · rate limit %d/%d · Ctrl-C to stop",
-			waitUntil.Local().Format("15:04:05"), rate.Remaining, rate.Limit)
-	case slow:
+	fmt.Fprintln(w, watchFooter(rate, left, slow, waitUntil))
+}
+
+// watchFooter is the last line of the watch, with the time left until the
+// next refresh.
+func watchFooter(rate hetzner.RateLimit, left time.Duration, slow bool, waitUntil time.Time) string {
+	if !waitUntil.IsZero() {
+		return fmt.Sprintf("rate limit used up — waiting until %s (%s), when Hetzner has refilled enough for a refresh · rate limit %d/%d · Ctrl-C to stop",
+			waitUntil.Local().Format("15:04:05"), secondsLeft(left), rate.Remaining, rate.Limit)
+	}
+	footer := fmt.Sprintf("rate limit %d/%d · next refresh in %s · Ctrl-C to stop", rate.Remaining, rate.Limit, secondsLeft(left))
+	if slow {
 		footer = "rate limit low — slowing down · " + footer
 	}
-	fmt.Fprintln(w, footer)
+	return footer
 }
 
 func labelString(l map[string]string) string {

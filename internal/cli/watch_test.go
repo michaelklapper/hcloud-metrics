@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -260,5 +261,66 @@ func TestWatchWithoutProjectNamesTheChoices(t *testing.T) {
 	_, _, err := run(t, env, "", "watch", "--ticks", "1")
 	if err == nil || !strings.Contains(err.Error(), "watch <project>") || !strings.Contains(err.Error(), "myapp-production") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCountdownShowsEverySecondLeft(t *testing.T) {
+	for _, tc := range []struct {
+		d         time.Duration
+		wantSlept []time.Duration
+		wantShown []string
+	}{
+		{15 * time.Second, slices.Repeat([]time.Duration{time.Second}, 15),
+			[]string{"14s", "13s", "12s", "11s", "10s", "9s", "8s", "7s", "6s", "5s", "4s", "3s", "2s", "1s"}},
+		// a rate wait is rarely whole seconds: the first step takes the
+		// fraction, so every later number on screen is a whole second
+		{2500 * time.Millisecond, []time.Duration{500 * time.Millisecond, time.Second, time.Second},
+			[]string{"2s", "1s"}},
+	} {
+		var slept []time.Duration
+		var shown []string
+		countdown(context.Background(), sleepRecorder(&slept), tc.d, func(left time.Duration) {
+			shown = append(shown, secondsLeft(left).String())
+		})
+		if !slices.Equal(slept, tc.wantSlept) {
+			t.Errorf("%s: slept %v, want %v", tc.d, slept, tc.wantSlept)
+		}
+		if !slices.Equal(shown, tc.wantShown) {
+			t.Errorf("%s: shown %v, want %v", tc.d, shown, tc.wantShown)
+		}
+	}
+}
+
+func TestCountdownStopsOnCtrlC(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var slept []time.Duration
+	shows := 0
+	countdown(ctx, func(_ context.Context, d time.Duration) {
+		slept = append(slept, d)
+		if len(slept) == 3 {
+			cancel()
+		}
+	}, 15*time.Second, func(time.Duration) { shows++ })
+	if len(slept) != 3 || shows != 2 {
+		t.Fatalf("slept %d times, showed %d times; want 3 and 2", len(slept), shows)
+	}
+}
+
+func TestWatchFooterCountsDown(t *testing.T) {
+	rate := hetzner.RateLimit{Limit: 3600, Remaining: 3595}
+	if got := watchFooter(rate, 14*time.Second, false, time.Time{}); !strings.Contains(got, "next refresh in 14s") {
+		t.Errorf("footer = %q", got)
+	}
+	until := time.Date(2026, 12, 18, 12, 0, 42, 0, time.UTC)
+	got := watchFooter(rate, 41300*time.Millisecond, false, until)
+	if want := "waiting until " + until.Local().Format("15:04:05") + " (42s)"; !strings.Contains(got, want) {
+		t.Errorf("footer = %q, want %q", got, want)
+	}
+}
+
+func TestWatchFrameRedrawsInPlace(t *testing.T) {
+	frame := terminalFrame("line one\nfooter 9s\n")
+	if want := "\033[Hline one\033[K\nfooter 9s\033[K\n\033[J"; frame != want {
+		t.Fatalf("frame = %q, want %q", frame, want)
 	}
 }

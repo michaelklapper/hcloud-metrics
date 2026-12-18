@@ -9,7 +9,27 @@ It has three uses:
 - **Deploys and server rotations:** a live view of servers, floating IPs and
   volumes moving (`watch`).
 
-It only ever sends `GET` requests. Use read-only API tokens.
+## Made for AI coding agents
+
+`hcloud-metrics` is meant to be run by an AI coding agent such as
+[Claude Code](https://claude.com/claude-code) as well as by you. The binary
+carries an [Agent Skill](https://agentskills.io) that tells the agent when to
+use which command and how to read the numbers. `hcloud-metrics skill install`
+writes it to `~/.claude/skills/hcloud-metrics/SKILL.md`. Then you can ask
+"why is staging slow?" or "watch the production rotation" and the agent runs
+`status`, `history` or `watch` itself. `-o json` gives it machine-readable
+output.
+
+That is why the tool is read-only. An agent runs commands on its own, so this
+one can only look:
+
+- It only ever sends `GET` requests; nothing at Hetzner can change.
+- Use read-only API tokens as a second safeguard.
+- Tokens stay in the Keychain and never appear in output, so they never reach
+  the agent's context.
+
+Changes to your infrastructure stay with you and the tools you already use
+for them.
 
 ## Install
 
