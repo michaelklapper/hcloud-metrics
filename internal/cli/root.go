@@ -145,7 +145,7 @@ func projectsOrAll(args []string, reg creds.Registry) ([]string, error) {
 	}
 	for _, a := range args {
 		if !slices.Contains(known, a) {
-			return nil, fmt.Errorf("unknown project %q; registered: %s (add one with: hcloud-metrics auth set %s)", a, strings.Join(known, ", "), a)
+			return nil, fmt.Errorf("unknown project %s; registered: %s (add one with: hcloud-metrics auth set <project>)", creds.Display(a), strings.Join(known, ", "))
 		}
 	}
 	return args, nil

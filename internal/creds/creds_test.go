@@ -100,3 +100,11 @@ func assertDir0700(t *testing.T, dir string) {
 		t.Fatalf("%s: mode %v, want dir 0700", dir, fi.Mode())
 	}
 }
+
+func TestValidProjectNameDoesNotEchoTokens(t *testing.T) {
+	tok := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"
+	err := ValidProjectName(tok)
+	if err == nil || strings.Contains(err.Error(), tok) || strings.Contains(err.Error(), tok[:20]) {
+		t.Fatalf("err = %v", err)
+	}
+}

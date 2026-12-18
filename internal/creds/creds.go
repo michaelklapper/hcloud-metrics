@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/zalando/go-keyring"
 )
@@ -24,9 +25,19 @@ var projectName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 // ValidProjectName accepts lower-case names like "myapp-staging".
 func ValidProjectName(name string) error {
 	if !projectName.MatchString(name) {
-		return fmt.Errorf("invalid project name %q: use lower-case letters, digits and dashes, e.g. myapp-staging", name)
+		return fmt.Errorf("invalid project name %s: use lower-case letters, digits and dashes, e.g. myapp-staging", Display(name))
 	}
 	return nil
+}
+
+// Display quotes a user-given project name for messages, unless it could be
+// an API token pasted into the wrong place (long, or not a plausible name):
+// then it is not shown at all.
+func Display(name string) string {
+	if len(name) > 40 || !projectName.MatchString(name) && strings.ContainsFunc(name, func(r rune) bool { return r >= 'A' && r <= 'Z' }) {
+		return "(not shown: looks like a token — never pass a token as an argument)"
+	}
+	return fmt.Sprintf("%q", name)
 }
 
 // Token returns the stored token for project.

@@ -140,3 +140,19 @@ func TestNoProjectsRegistered(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestTokenPastedAsProjectIsNotEchoed(t *testing.T) {
+	tok := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz01"
+	env := testEnv(t, okAPI)
+	register(t, env, "myapp-staging", "t")
+	for _, args := range [][]string{{"auth", "set", tok}, {"status", tok}, {"sync", strings.ToLower(tok)}} {
+		out, errOut, err := run(t, env, "x\n", args...)
+		all := out + errOut
+		if err != nil {
+			all += err.Error()
+		}
+		if strings.Contains(strings.ToLower(all), strings.ToLower(tok[:20])) {
+			t.Errorf("%v echoed the token: %q", args[:2], all)
+		}
+	}
+}
