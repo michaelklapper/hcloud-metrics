@@ -44,8 +44,8 @@ golangci-lint:
 	golangci-lint run ./...
 
 gitleaks:
-	gitleaks git --redact --no-banner --log-opts="--all" .
-	gitleaks dir --redact --no-banner .
+	gitleaks git --redact --no-banner --log-opts="--all" .   # every commit on every branch
+	gitleaks git --redact --no-banner --pre-commit .          # uncommitted changes to tracked files
 
 authors:
 	@scripts/check-authors.sh

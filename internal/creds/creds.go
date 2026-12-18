@@ -94,17 +94,18 @@ func Home(flag string) (string, error) {
 		}
 		dir = filepath.Join(ucd, "hcloud-metrics")
 	}
+	dir = filepath.Clean(dir)
+	// #nosec G703 -- the directory is the user's own choice (--home, $HCLOUD_METRICS_HOME)
 	if fi, err := os.Stat(dir); err == nil {
 		if !fi.IsDir() {
 			return "", fmt.Errorf("home %s is not a directory", dir)
 		}
 		return dir, nil // an existing directory keeps its permissions
 	}
+	// the umask can only remove permission bits, so this is 0700 at most
+	// #nosec G703 -- see above: the user picks where their own data lives
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create home %s: %w", dir, err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil { // MkdirAll is subject to umask
-		return "", fmt.Errorf("chmod home %s: %w", dir, err)
 	}
 	return dir, nil
 }

@@ -21,6 +21,10 @@ linters:
     presets:
       - std-error-handling
     rules:
+      # noctx is for HTTP here. The store is a local SQLite file whose queries
+      # take milliseconds; threading a context through it buys nothing.
+      - linters: [noctx]
+        text: database/sql
       # tests seed fixtures without checking every error
       - path: _test\.go
         linters: [errcheck, gosec]

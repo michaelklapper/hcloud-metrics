@@ -99,14 +99,14 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 	var events []watch.Event
 	period := interval
 	for i := 0; ticks == 0 || i < ticks; i++ {
-		if ctx.Err() != nil {
+		if stopped(ctx) {
 			return nil
 		}
 		now := env.Now().UTC()
 		tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		ps, err := collectLive(tctx, c, project, now, watchWindow, sel)
 		cancel()
-		if ctx.Err() != nil {
+		if stopped(ctx) {
 			return nil // Ctrl-C during a refresh
 		}
 		var problem string
@@ -157,6 +157,17 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 		env.Sleep(ctx, period)
 	}
 	return nil
+}
+
+// stopped reports whether the user ended the watch (Ctrl-C): a normal end,
+// not an error.
+func stopped(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // watchTick is one refresh in -o json.

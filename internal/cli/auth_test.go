@@ -114,10 +114,10 @@ func TestUnknownProject(t *testing.T) {
 
 func TestSyncCommand(t *testing.T) {
 	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/servers":
+		switch r.URL.Path {
+		case "/servers":
 			fmt.Fprint(w, `{"servers":[{"id":1,"name":"web","status":"running","server_type":{"cores":2}}],"meta":{"pagination":{"next_page":null}}}`)
-		case r.URL.Path == "/storage_boxes":
+		case "/storage_boxes":
 			fmt.Fprint(w, `{"storage_boxes":[],"meta":{"pagination":{"next_page":null}}}`)
 		default:
 			fmt.Fprint(w, `{"metrics":{"time_series":{"cpu":{"values":[[1797508800,"5"]]}}}}`)

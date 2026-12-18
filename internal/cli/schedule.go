@@ -20,8 +20,9 @@ func init() { extraCommands = append(extraCommands, newScheduleCmd) }
 
 // Seams for tests.
 var (
-	runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	launchctl = func(ctx context.Context, args ...string) ([]byte, error) {
+		// #nosec G204 -- fixed binary; arguments are subcommands and our own plist path, never shell-parsed
+		return exec.CommandContext(ctx, "/bin/launchctl", args...).CombinedOutput()
 	}
 	executable = func() (string, error) {
 		p, err := os.Executable()
@@ -94,16 +95,16 @@ moving the binary or changing --home.`,
 				if err != nil {
 					return err
 				}
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 					return err
 				}
 				// unload a previous version; failing means it was not loaded
-				_, _ = runCommand(cmd.Context(), "launchctl", "bootout", launchdDomain()+"/"+schedule.Label)
-				if err := os.WriteFile(path, b, 0o644); err != nil {
+				_, _ = launchctl(cmd.Context(), "bootout", launchdDomain()+"/"+schedule.Label)
+				if err := os.WriteFile(path, b, 0o600); err != nil {
 					return err
 				}
-				if out, err := runCommand(cmd.Context(), "launchctl", "bootstrap", launchdDomain(), path); err != nil {
-					return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
+				if out, err := launchctl(cmd.Context(), "bootstrap", launchdDomain(), path); err != nil {
+					return fmt.Errorf("launchctl bootstrap: %w: %s", err, strings.TrimSpace(string(out)))
 				}
 				fmt.Fprintf(env.Out, "installed %s\nruns %s sync every %s; log: %s\n",
 					path, bin, schedule.DefaultInterval, schedule.LogPath(env.Home))
@@ -121,7 +122,7 @@ moving the binary or changing --home.`,
 				if err != nil {
 					return err
 				}
-				_, _ = runCommand(cmd.Context(), "launchctl", "bootout", launchdDomain()+"/"+schedule.Label)
+				_, _ = launchctl(cmd.Context(), "bootout", launchdDomain()+"/"+schedule.Label)
 				if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return err
 				}
@@ -137,7 +138,7 @@ and the last lines of sync.log, so you can see when the last sync ran.`,
 			Example: `  hcloud-metrics schedule status`,
 			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				out, err := runCommand(cmd.Context(), "launchctl", "print", launchdDomain()+"/"+schedule.Label)
+				out, err := launchctl(cmd.Context(), "print", launchdDomain()+"/"+schedule.Label)
 				if err != nil {
 					fmt.Fprintln(env.Out, "loaded: no (run: hcloud-metrics schedule install)")
 				} else {
@@ -151,10 +152,13 @@ and the last lines of sync.log, so you can see when the last sync ran.`,
 					}
 				}
 				log := schedule.LogPath(env.Home)
-				b, err := os.ReadFile(log)
-				if err != nil {
+				b, err := os.ReadFile(filepath.Clean(log))
+				if errors.Is(err, fs.ErrNotExist) {
 					fmt.Fprintf(env.Out, "log %s: none yet\n", log)
 					return nil
+				}
+				if err != nil {
+					return fmt.Errorf("read %s: %w", log, err)
 				}
 				lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 				fmt.Fprintf(env.Out, "last lines of %s:\n", log)

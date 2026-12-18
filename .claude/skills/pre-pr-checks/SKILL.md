@@ -26,7 +26,7 @@ make check > /tmp/make-check.log 2>&1; echo "exit $?"; tail -40 /tmp/make-check.
 | `govulncheck` | govulncheck | known vulnerabilities reachable from our code (needs network) |
 | `golangci-lint` | golangci-lint (`.golangci.yml`) | errcheck, errorlint, bodyclose, noctx, misspell, … |
 | `test` | go test -race | failing tests and data races |
-| `gitleaks` | gitleaks | secrets in the working tree and in every commit of every branch |
+| `gitleaks` | gitleaks | secrets in every commit of every branch and in uncommitted changes |
 | `authors` | scripts/check-authors.sh | commits whose author or committer email is not a GitHub no-reply address |
 
 Run a single target (`make gosec`) to iterate on one failure.

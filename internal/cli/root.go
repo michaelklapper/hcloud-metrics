@@ -174,7 +174,7 @@ func describeErr(project string, err error) error {
 	case hetzner.IsUnauthorized(err):
 		return fmt.Errorf("token rejected by Hetzner; run: hcloud-metrics auth set %s", project)
 	case hetzner.IsRateLimited(err):
-		return fmt.Errorf("Hetzner rate limit reached; try again later: %w", err)
+		return fmt.Errorf("rate limit reached at Hetzner; try again later: %w", err)
 	}
 	return err
 }

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -32,8 +33,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	if err := migrate(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("init %s: %w", path, err)
+		return nil, errors.Join(fmt.Errorf("init %s: %w", path, err), db.Close())
 	}
 	return &Store{db: db}, nil
 }
@@ -117,7 +117,7 @@ func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt t
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
 	stmt, err := tx.Prepare(`
 		INSERT INTO servers (project, id, name, labels, labels_seen, cores, first_seen, last_seen)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -156,7 +156,7 @@ func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt t
 func mergeSeen(tx *sql.Tx, project string, id int64, labels map[string]string) (string, error) {
 	var raw string
 	err := tx.QueryRow(`SELECT labels_seen FROM servers WHERE project = ? AND id = ?`, project, id).Scan(&raw)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
 	}
 	seen := map[string][]string{}
@@ -180,7 +180,7 @@ func recordSpec(tx *sql.Tx, project string, id, created, now int64, cores int, t
 		project, id).Scan(&lastCores, &lastType)
 	since := now
 	switch {
-	case err == sql.ErrNoRows:
+	case errors.Is(err, sql.ErrNoRows):
 		since = created
 	case err != nil:
 		return err
@@ -215,7 +215,7 @@ func (s *Store) InsertSeries(project string, serverID int64, series hetzner.Seri
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
 	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO samples (project, server_id, series, ts, value) VALUES (?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, err
@@ -306,7 +306,9 @@ func (s *Store) Servers(project string, from, to time.Time) ([]ServerRow, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows.Close()
+	if err := rows.Close(); err != nil { // before the next query on the same connection
+		return nil, err
+	}
 	for i := range out {
 		if out[i].Specs, err = s.specs(project, out[i].ID); err != nil {
 			return nil, err
@@ -359,10 +361,13 @@ func (s *Store) Samples(project string, serverID int64, series string, from, to 
 // Prune deletes samples and snapshots older than before; it returns the rows removed.
 func (s *Store) Prune(before time.Time) (int64, error) {
 	var total int64
-	for _, table := range []string{"samples", "snapshots"} {
-		res, err := s.db.Exec(`DELETE FROM `+table+` WHERE ts < ?`, before.Unix())
+	for _, query := range []string{
+		`DELETE FROM samples WHERE ts < ?`,
+		`DELETE FROM snapshots WHERE ts < ?`,
+	} {
+		res, err := s.db.Exec(query, before.Unix())
 		if err != nil {
-			return total, fmt.Errorf("prune %s: %w", table, err)
+			return total, fmt.Errorf("prune: %w", err)
 		}
 		n, _ := res.RowsAffected()
 		total += n

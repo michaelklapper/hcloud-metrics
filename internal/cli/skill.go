@@ -51,11 +51,11 @@ after upgrading (brew upgrade hcloud-metrics).`,
 						return err
 					}
 				}
-				if err := os.MkdirAll(target, 0o755); err != nil {
+				if err := os.MkdirAll(target, 0o750); err != nil {
 					return err
 				}
 				path := filepath.Join(target, "SKILL.md")
-				if err := os.WriteFile(path, skill.Markdown, 0o644); err != nil {
+				if err := os.WriteFile(path, skill.Markdown, 0o600); err != nil {
 					return err
 				}
 				fmt.Fprintf(env.Out, "installed %s (version %s); Claude Code picks it up in new sessions\n", path, Version)

@@ -14,9 +14,9 @@ func stubLaunchd(t *testing.T, exe string) (agents string, calls *[]string) {
 	t.Helper()
 	agents = t.TempDir()
 	var c []string
-	oldRun, oldExe, oldDir := runCommand, executable, launchAgentsDir
-	runCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		c = append(c, name+" "+strings.Join(args, " "))
+	oldRun, oldExe, oldDir := launchctl, executable, launchAgentsDir
+	launchctl = func(_ context.Context, args ...string) ([]byte, error) {
+		c = append(c, "launchctl "+strings.Join(args, " "))
 		if len(args) > 0 && args[0] == "print" {
 			return []byte("\tstate = not running\n\tlast exit code = 0\n"), nil
 		}
@@ -24,7 +24,7 @@ func stubLaunchd(t *testing.T, exe string) (agents string, calls *[]string) {
 	}
 	executable = func() (string, error) { return exe, nil }
 	launchAgentsDir = func() (string, error) { return agents, nil }
-	t.Cleanup(func() { runCommand, executable, launchAgentsDir = oldRun, oldExe, oldDir })
+	t.Cleanup(func() { launchctl, executable, launchAgentsDir = oldRun, oldExe, oldDir })
 	return agents, &c
 }
 

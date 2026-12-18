@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -19,13 +20,13 @@ func openSyncLog(env *Env, path string) (func(), error) {
 	if err := schedule.RotateLog(path, schedule.MaxLogBytes); err != nil {
 		return nil, fmt.Errorf("--log-file: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("--log-file: %w", err)
 	}
 	w := &stampWriter{w: f, stamp: env.Now().UTC().Format(time.RFC3339) + " "}
 	env.Out, env.Err = w, w
-	return func() { f.Close() }, nil
+	return func() { _ = f.Close() }, nil // nothing left to report an error to
 }
 
 // stampWriter prefixes every line with the run's start time.
