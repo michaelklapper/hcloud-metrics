@@ -98,7 +98,7 @@ func TestVolumesAndFloatingIPs(t *testing.T) {
 		case "/volumes":
 			fmt.Fprint(w, `{"volumes":[{"id":5,"name":"data","size":50,"server":7,"labels":{}},{"id":6,"name":"spare","size":10,"server":null}],"meta":{"pagination":{"next_page":null}}}`)
 		case "/floating_ips":
-			fmt.Fprint(w, `{"floating_ips":[{"id":8,"name":"ip","ip":"1.2.3.4","server":7,"labels":{}}],"meta":{"pagination":{"next_page":null}}}`)
+			fmt.Fprint(w, `{"floating_ips":[{"id":8,"name":"ip","ip":"203.0.113.4","server":7,"labels":{}}],"meta":{"pagination":{"next_page":null}}}`)
 		default:
 			t.Errorf("path %s", r.URL.Path)
 		}
@@ -115,7 +115,7 @@ func TestVolumesAndFloatingIPs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fips) != 1 || fips[0].IP != "1.2.3.4" || fips[0].ServerID == nil || *fips[0].ServerID != 7 {
+	if len(fips) != 1 || fips[0].IP != "203.0.113.4" || fips[0].ServerID == nil || *fips[0].ServerID != 7 {
 		t.Fatalf("floating ips parsed wrong: %+v", fips)
 	}
 }
