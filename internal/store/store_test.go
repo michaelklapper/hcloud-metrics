@@ -187,3 +187,14 @@ func TestConcurrentOpen(t *testing.T) {
 		t.Fatalf("concurrent access: %v", err)
 	}
 }
+
+func TestUpsertUsesCreatedAsFirstSeen(t *testing.T) {
+	s := open(t)
+	sv := srv(1, "a")
+	sv.Created = day(-20)
+	s.UpsertServers("p", []hetzner.Server{sv}, day(0))
+	rows, _ := s.Servers("p", day(-30), day(1))
+	if len(rows) != 1 || !rows[0].FirstSeen.Equal(day(-20)) || !rows[0].LastSeen.Equal(day(0)) {
+		t.Fatalf("rows = %+v, want first seen = created", rows)
+	}
+}

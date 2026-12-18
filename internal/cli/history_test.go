@@ -66,7 +66,7 @@ func TestHistorySpansRotation(t *testing.T) {
 	if !regexpLine(out, "2026-12-12", "50.0%") || !regexpLine(out, "2026-12-16", "25.0%") {
 		t.Errorf("rows missing:\n%s", out)
 	}
-	if !regexpLine(out, "deleted", "(1)") || !regexpLine(out, "first seen", "(2)") {
+	if !regexpLine(out, "deleted", "(1)") || !regexpLine(out, "created", "(2)") {
 		t.Errorf("rotation events missing:\n%s", out)
 	}
 }
@@ -153,5 +153,47 @@ func TestHistoryBadBy(t *testing.T) {
 	register(t, env, "myapp-staging", "t")
 	if _, _, err := run(t, env, "", "history", "myapp-staging", "--by", "week"); err == nil {
 		t.Fatal("want error for --by week")
+	}
+}
+
+func TestHistoryFirstSyncNoFalseRotation(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		// running for weeks, first synced today
+		old := hetzner.Server{ID: 1, Name: "myapp-staging-20261101-100000", Cores: 2, Created: dec(1).AddDate(0, -1, 0)}
+		st.UpsertServers("myapp-staging", []hetzner.Server{old}, dec(18))
+		st.InsertSeries("myapp-staging", 1, hetzner.Series{"cpu": hourly(dec(10), 50)})
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "first seen") || strings.Contains(out, "created") {
+		t.Fatalf("server that predates the range reported as new:\n%s", out)
+	}
+}
+
+func TestHistoryDeletionWindow(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		a := hetzner.Server{ID: 1, Name: "old", Cores: 2, Created: dec(1)}
+		b := hetzner.Server{ID: 2, Name: "new", Cores: 2, Created: dec(13)}
+		st.UpsertServers("myapp-staging", []hetzner.Server{a}, dec(12)) // last seen Friday
+		st.UpsertServers("myapp-staging", []hetzner.Server{b}, dec(15)) // Mac wakes Monday
+		st.MarkDeleted("myapp-staging", []int64{2}, dec(15))
+		st.InsertSeries("myapp-staging", 2, hetzner.Series{"cpu": hourly(dec(14), 10)})
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexpLine(out, "new (2)", "created") {
+		t.Errorf("new server should be reported as created at its Hetzner creation time:\n%s", out)
+	}
+	want := "old (1) deleted between " + dec(12).Local().Format("2006-01-02 15:04") + " and " + dec(15).Local().Format("2006-01-02 15:04")
+	if !strings.Contains(out, want) {
+		t.Errorf("want %q in:\n%s", want, out)
 	}
 }

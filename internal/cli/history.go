@@ -72,8 +72,9 @@ Each row is one server in one day/hour:
   IOPS_R/W       p95 of read/write operations per second
   NET_IN/OUT     p95 of public network throughput
 
-EVENTS shows when servers were first seen and when they were deleted — that
-is where a rotation happened. STORAGE shows how storage box usage moved.
+EVENTS shows when servers were created (Hetzner's creation time) and the
+window in which they were deleted (between the last sync that saw them and
+the next one) — that is where a rotation happened. STORAGE shows how storage box usage moved.
 
 FLAGS:
   cpu      a bucket's CPU p95 ≥ 80 %
@@ -157,10 +158,13 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 		}
 		name := fmt.Sprintf("%s (%d)", s.Name, s.ID)
 		if !s.FirstSeen.Before(from) {
-			rep.Events = append(rep.Events, historyEvent{At: s.FirstSeen, Text: name + " first seen"})
+			rep.Events = append(rep.Events, historyEvent{At: s.FirstSeen, Text: name + " created"})
 		}
 		if s.DeletedAt != nil && !s.DeletedAt.Before(from) {
-			rep.Events = append(rep.Events, historyEvent{At: *s.DeletedAt, Text: name + " deleted"})
+			// sync only notices a deletion on its next run: the server went
+			// away between the last sync that saw it and the one that did not
+			rep.Events = append(rep.Events, historyEvent{At: s.LastSeen, Text: fmt.Sprintf("%s deleted between %s and %s",
+				name, s.LastSeen.Local().Format("2006-01-02 15:04"), s.DeletedAt.Local().Format("2006-01-02 15:04"))})
 		}
 
 		rows := map[time.Time]*historyRow{}

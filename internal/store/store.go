@@ -57,7 +57,8 @@ type SnapshotRow struct {
 	Value                  float64
 }
 
-// UpsertServers records servers seen at seenAt.
+// UpsertServers records servers seen at seenAt. first_seen is the server's
+// creation time at Hetzner (or seenAt if unknown); last_seen is seenAt.
 func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -80,7 +81,11 @@ func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt t
 	for _, sv := range servers {
 		labels, _ := json.Marshal(sv.Labels)
 		cores := max(sv.Cores, 1)
-		if _, err := stmt.Exec(project, sv.ID, sv.Name, string(labels), cores, ts, ts); err != nil {
+		first := ts // Hetzner's creation time when known, so a first sync does not look like a rotation
+		if !sv.Created.IsZero() && sv.Created.Before(seenAt) {
+			first = sv.Created.Unix()
+		}
+		if _, err := stmt.Exec(project, sv.ID, sv.Name, string(labels), cores, first, ts); err != nil {
 			return fmt.Errorf("upsert server %d: %w", sv.ID, err)
 		}
 	}
