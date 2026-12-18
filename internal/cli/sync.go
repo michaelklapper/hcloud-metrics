@@ -3,13 +3,52 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/michaelklapper/hcloud-metrics/internal/schedule"
 	"github.com/michaelklapper/hcloud-metrics/internal/syncer"
 	"github.com/spf13/cobra"
 )
+
+// openSyncLog points env's output at a time-stamped, rotated log file.
+func openSyncLog(env *Env, path string) (func(), error) {
+	if err := schedule.RotateLog(path, schedule.MaxLogBytes); err != nil {
+		return nil, fmt.Errorf("--log-file: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("--log-file: %w", err)
+	}
+	w := &stampWriter{w: f, stamp: env.Now().UTC().Format(time.RFC3339) + " "}
+	env.Out, env.Err = w, w
+	return func() { f.Close() }, nil
+}
+
+// stampWriter prefixes every line with the run's start time.
+type stampWriter struct {
+	w       io.Writer
+	stamp   string
+	midLine bool
+}
+
+func (s *stampWriter) Write(p []byte) (int, error) {
+	var b []byte
+	for _, c := range p {
+		if !s.midLine {
+			b = append(b, s.stamp...)
+		}
+		b = append(b, c)
+		s.midLine = c != '\n'
+	}
+	if _, err := s.w.Write(b); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
 
 // syncRow is one project's sync result in -o json / csv.
 type syncRow struct {
@@ -20,7 +59,7 @@ type syncRow struct {
 
 func newSyncCmd(env *Env) *cobra.Command {
 	var verbose bool
-	var keep string
+	var keep, logFile string
 	cmd := &cobra.Command{
 		Use:   "sync [project...]",
 		Short: "Copy metrics from Hetzner into the local history database",
@@ -44,6 +83,13 @@ Output: nothing by default (it runs from launchd), one line per project with
   hcloud-metrics sync -o json | jq '.projects[] | {project, samples}'`,
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if logFile != "" {
+				closeLog, err := openSyncLog(env, logFile)
+				if err != nil {
+					return err
+				}
+				defer closeLog()
+			}
 			keepFor, err := parseSpan(keep)
 			if err != nil {
 				return fmt.Errorf("--keep: %w", err)
@@ -118,5 +164,6 @@ Output: nothing by default (it runs from launchd), one line per project with
 	}
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "print a summary line per project")
 	cmd.Flags().StringVar(&keep, "keep", "400d", "delete stored samples older than this (e.g. 400d, 90d)")
+	cmd.Flags().StringVar(&logFile, "log-file", "", "append output to this file, each line time-stamped, rotating it at 1 MB (used by schedule install)")
 	return cmd
 }

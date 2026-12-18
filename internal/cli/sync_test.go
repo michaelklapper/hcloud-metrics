@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -54,5 +57,26 @@ func TestSyncJSONIgnoresVerbose(t *testing.T) {
 	}
 	if !json.Valid([]byte(out)) {
 		t.Fatalf("not JSON:\n%s", out)
+	}
+}
+
+func TestSyncLogFileRotatesAndStampsLines(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	log := filepath.Join(env.Home, "sync.log")
+	os.WriteFile(log, bytes.Repeat([]byte("x"), 2<<20), 0o600)
+	out, _, err := run(t, env, "", "sync", "-v", "--log-file", log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "" {
+		t.Fatalf("stdout should stay empty with --log-file: %q", out)
+	}
+	if fi, err := os.Stat(log + ".1"); err != nil || fi.Size() != 2<<20 {
+		t.Fatalf("old log not rotated: %v", err)
+	}
+	b, _ := os.ReadFile(log)
+	if !strings.HasPrefix(string(b), "2026-12-18T12:00:00Z myapp-staging: 1 servers") {
+		t.Fatalf("log = %q", b)
 	}
 }

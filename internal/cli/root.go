@@ -38,6 +38,9 @@ func (e *Env) openStore() (*store.Store, error) {
 	return store.Open(filepath.Join(e.Home, "metrics.db"))
 }
 
+// Version is set by main from the build (-ldflags "-X main.version=…").
+var Version = "dev"
+
 // Execute runs the CLI and returns the process exit code.
 func Execute() int {
 	env := &Env{
@@ -88,6 +91,7 @@ First run:
   hcloud-metrics auth set myapp-staging     # paste the read-only token
   hcloud-metrics sync                          # backfill up to 30 days
   hcloud-metrics schedule install              # sync every 15 minutes
+  hcloud-metrics skill install                 # the Claude Code skill
 
 Hetzner reports no memory metric: if CPU, disk and network look fine but the
 app is slow, look at memory on the server itself.`
@@ -98,6 +102,7 @@ func newRootCmd(env *Env) *cobra.Command {
 		Use:           "hcloud-metrics",
 		Short:         "Read-only metrics for Hetzner Cloud projects: status, history, live watch",
 		Long:          rootLong,
+		Version:       Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
@@ -111,7 +116,7 @@ func newRootCmd(env *Env) *cobra.Command {
 	}
 	root.PersistentFlags().StringVar(&homeFlag, "home", "", "data directory (default: $HCLOUD_METRICS_HOME or ~/Library/Application Support/hcloud-metrics)")
 	root.PersistentFlags().StringVarP(&env.Format, "format", "o", "table", "output format: table, json or csv")
-	root.AddCommand(newAuthCmd(env), newSyncCmd(env))
+	root.AddCommand(newAuthCmd(env), newSyncCmd(env), newSkillCmd(env))
 	for _, extra := range extraCommands {
 		root.AddCommand(extra(env))
 	}

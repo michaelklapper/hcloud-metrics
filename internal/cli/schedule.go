@@ -59,8 +59,9 @@ rotations without you thinking about it. While the Mac sleeps nothing runs;
 the next sync backfills the gap from Hetzner (up to 30 days back).
 
 The agent runs the installed binary (make install / go install), reads
-tokens from the Keychain like any other run, and logs to sync.log in the
-data directory. It carries no token.`,
+tokens from the Keychain like any other run, and logs one line per project
+and run to sync.log in the data directory (rotated to sync.log.1 at 1 MB,
+about a month of runs). It carries no token.`,
 		Example: `  hcloud-metrics schedule install
   hcloud-metrics schedule status
   hcloud-metrics schedule uninstall`,
@@ -69,12 +70,19 @@ data directory. It carries no token.`,
 		&cobra.Command{
 			Use:   "install",
 			Short: "Install (or reinstall) the launchd agent and start it",
-			Args:  cobra.NoArgs,
+			Long: `Writes ~/Library/LaunchAgents/` + schedule.Label + `.plist and loads it.
+The agent runs this binary (a Homebrew install is referenced through
+/opt/homebrew/bin, so brew upgrade keeps it working). Run it again after
+moving the binary or changing --home.`,
+			Example: `  hcloud-metrics schedule install
+  hcloud-metrics schedule install --home ~/hcloud-metrics-data`,
+			Args: cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				bin, err := executable()
 				if err != nil {
 					return err
 				}
+				bin = schedule.StableBinary(bin)
 				if err := schedule.CheckBinary(bin); err != nil {
 					return err
 				}
@@ -103,9 +111,11 @@ data directory. It carries no token.`,
 			},
 		},
 		&cobra.Command{
-			Use:   "uninstall",
-			Short: "Stop and remove the launchd agent (history stays)",
-			Args:  cobra.NoArgs,
+			Use:     "uninstall",
+			Short:   "Stop and remove the launchd agent (history stays)",
+			Long:    `Unloads and deletes the launchd agent. The history database and the tokens stay.`,
+			Example: `  hcloud-metrics schedule uninstall`,
+			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				path, err := plistPath()
 				if err != nil {
@@ -122,7 +132,10 @@ data directory. It carries no token.`,
 		&cobra.Command{
 			Use:   "status",
 			Short: "Show whether the agent is loaded and the end of its log",
-			Args:  cobra.NoArgs,
+			Long: `Shows whether launchd has the agent loaded, its state and last exit code,
+and the last lines of sync.log, so you can see when the last sync ran.`,
+			Example: `  hcloud-metrics schedule status`,
+			Args:    cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, args []string) error {
 				out, err := runCommand(cmd.Context(), "launchctl", "print", launchdDomain()+"/"+schedule.Label)
 				if err != nil {
