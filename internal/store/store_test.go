@@ -1,0 +1,189 @@
+package store
+
+import (
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+)
+
+var t0 = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+func day(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+
+func open(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func samples(ts ...time.Time) hetzner.Series {
+	var out []hetzner.Sample
+	for i, x := range ts {
+		out = append(out, hetzner.Sample{TS: x, Value: float64(i + 1)})
+	}
+	return hetzner.Series{"cpu": out}
+}
+
+func TestInsertSeriesIdempotent(t *testing.T) {
+	s := open(t)
+	ser := samples(t0, t0.Add(time.Minute), t0.Add(2*time.Minute))
+	n, err := s.InsertSeries("p", 1, ser)
+	if err != nil || n != 3 {
+		t.Fatalf("first insert = %d, %v; want 3", n, err)
+	}
+	n, err = s.InsertSeries("p", 1, ser)
+	if err != nil || n != 0 {
+		t.Fatalf("second insert = %d, %v; want 0", n, err)
+	}
+	got, err := s.Samples("p", 1, "cpu", t0, t0.Add(time.Hour))
+	if err != nil || len(got) != 3 || got[2].Value != 3 {
+		t.Fatalf("Samples = %+v, %v", got, err)
+	}
+}
+
+func TestLastSample(t *testing.T) {
+	s := open(t)
+	if _, ok, err := s.LastSample("p", 1); ok || err != nil {
+		t.Fatalf("empty: ok=%v err=%v", ok, err)
+	}
+	s.InsertSeries("p", 1, samples(t0, t0.Add(5*time.Minute)))
+	s.InsertSeries("p", 2, samples(t0.Add(time.Hour)))
+	ts, ok, err := s.LastSample("p", 1)
+	if err != nil || !ok || !ts.Equal(t0.Add(5*time.Minute)) {
+		t.Fatalf("LastSample = %v %v %v", ts, ok, err)
+	}
+}
+
+func srv(id int64, name string) hetzner.Server {
+	return hetzner.Server{ID: id, Name: name, Cores: 2, Labels: map[string]string{"app": "myapp"}}
+}
+
+func TestMarkDeleted(t *testing.T) {
+	s := open(t)
+	if err := s.UpsertServers("p", []hetzner.Server{srv(1, "a"), srv(2, "b")}, day(0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkDeleted("p", []int64{2}, day(1)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Servers("p", day(0), day(2))
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("Servers = %+v, %v", rows, err)
+	}
+	for _, r := range rows {
+		switch r.ID {
+		case 1:
+			if r.DeletedAt == nil || !r.DeletedAt.Equal(day(1)) {
+				t.Errorf("server 1 DeletedAt = %v", r.DeletedAt)
+			}
+		case 2:
+			if r.DeletedAt != nil {
+				t.Errorf("server 2 DeletedAt = %v", r.DeletedAt)
+			}
+			if r.Cores != 2 || r.Labels["app"] != "myapp" {
+				t.Errorf("server 2 = %+v", r)
+			}
+		}
+	}
+	// a second MarkDeleted does not move the deletion time
+	s.MarkDeleted("p", []int64{2}, day(3))
+	rows, _ = s.Servers("p", day(0), day(4))
+	for _, r := range rows {
+		if r.ID == 1 && !r.DeletedAt.Equal(day(1)) {
+			t.Errorf("DeletedAt moved to %v", r.DeletedAt)
+		}
+	}
+}
+
+func TestServersAcrossRotation(t *testing.T) {
+	s := open(t)
+	s.UpsertServers("p", []hetzner.Server{srv(1, "a")}, day(1))
+	s.UpsertServers("p", []hetzner.Server{srv(1, "a")}, day(3))
+	s.UpsertServers("p", []hetzner.Server{srv(2, "a")}, day(3)) // new server, same name
+	s.MarkDeleted("p", []int64{2}, day(3))
+	s.UpsertServers("p", []hetzner.Server{srv(2, "a")}, day(5))
+
+	rows, _ := s.Servers("p", day(1), day(5))
+	if len(rows) != 2 {
+		t.Fatalf("d1–d5: %d servers, want 2", len(rows))
+	}
+	rows, _ = s.Servers("p", day(4), day(5))
+	if len(rows) != 1 || rows[0].ID != 2 {
+		t.Fatalf("d4–d5: %+v, want only server 2", rows)
+	}
+	if !rows[0].FirstSeen.Equal(day(3)) || !rows[0].LastSeen.Equal(day(5)) {
+		t.Fatalf("seen = %v..%v", rows[0].FirstSeen, rows[0].LastSeen)
+	}
+}
+
+func TestSnapshots(t *testing.T) {
+	s := open(t)
+	s.InsertSnapshot("p", "storage_box", "backup", "storage.used_bytes", day(1), 10)
+	s.InsertSnapshot("p", "storage_box", "backup", "storage.used_bytes", day(1), 10) // same key ignored
+	s.InsertSnapshot("p", "storage_box", "backup", "storage.used_bytes", day(2), 20)
+	s.InsertSnapshot("p", "traffic", "a", "traffic.ingoing_bytes", day(2), 5)
+	got, err := s.Snapshots("p", "storage_box", day(0), day(3))
+	if err != nil || len(got) != 2 || got[1].Value != 20 || got[0].Resource != "backup" {
+		t.Fatalf("Snapshots = %+v, %v", got, err)
+	}
+}
+
+func TestPrune(t *testing.T) {
+	s := open(t)
+	s.InsertSeries("p", 1, samples(day(0), day(5)))
+	s.InsertSnapshot("p", "traffic", "a", "x", day(0), 1)
+	n, err := s.Prune(day(1))
+	if err != nil || n != 2 {
+		t.Fatalf("Prune = %d, %v; want 2", n, err)
+	}
+	got, _ := s.Samples("p", 1, "cpu", day(0), day(6))
+	if len(got) != 1 || !got[0].TS.Equal(day(5)) {
+		t.Fatalf("after prune: %+v", got)
+	}
+}
+
+func TestConcurrentOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.db")
+	a, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 200)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			if _, err := a.InsertSeries("p", 1, samples(t0.Add(time.Duration(i)*time.Minute))); err != nil {
+				errs <- err
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			if _, err := b.Samples("p", 1, "cpu", t0, t0.Add(time.Hour*3)); err != nil {
+				errs <- err
+			}
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent access: %v", err)
+	}
+}

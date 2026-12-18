@@ -1,0 +1,233 @@
+// Package store keeps metric samples, server lifecycles and point-in-time
+// snapshots in a local SQLite file, so history outlives deleted servers and
+// Hetzner's 30-day retention.
+package store
+
+import (
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	_ "modernc.org/sqlite"
+)
+
+//go:embed schema.sql
+var schema string
+
+// Store is an open metrics database.
+type Store struct{ db *sql.DB }
+
+// Open opens (and creates) the database at path in WAL mode with a busy
+// timeout, so a scheduled sync and an interactive read can overlap.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// ServerRow is a server as recorded over time.
+type ServerRow struct {
+	ID                  int64
+	Name                string
+	Labels              map[string]string
+	Cores               int
+	FirstSeen, LastSeen time.Time
+	DeletedAt           *time.Time
+}
+
+// SnapshotRow is one point-in-time value (traffic counter, storage usage).
+type SnapshotRow struct {
+	Kind, Resource, Metric string
+	TS                     time.Time
+	Value                  float64
+}
+
+// UpsertServers records servers seen at seenAt.
+func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`
+		INSERT INTO servers (project, id, name, labels, cores, first_seen, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (project, id) DO UPDATE SET
+			name = excluded.name, labels = excluded.labels, cores = excluded.cores,
+			first_seen = MIN(first_seen, excluded.first_seen),
+			last_seen  = MAX(last_seen, excluded.last_seen),
+			deleted_at = NULL`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	ts := seenAt.Unix()
+	for _, sv := range servers {
+		labels, _ := json.Marshal(sv.Labels)
+		cores := max(sv.Cores, 1)
+		if _, err := stmt.Exec(project, sv.ID, sv.Name, string(labels), cores, ts, ts); err != nil {
+			return fmt.Errorf("upsert server %d: %w", sv.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// MarkDeleted stamps deleted_at on the project's servers that are not in
+// liveIDs and are not already marked.
+func (s *Store) MarkDeleted(project string, liveIDs []int64, at time.Time) error {
+	live, _ := json.Marshal(liveIDs)
+	_, err := s.db.Exec(`
+		UPDATE servers SET deleted_at = ?
+		WHERE project = ? AND deleted_at IS NULL
+		  AND id NOT IN (SELECT value FROM json_each(?))`,
+		at.Unix(), project, string(live))
+	return err
+}
+
+// InsertSeries stores samples; ones already stored are skipped. It returns
+// the number of new rows.
+func (s *Store) InsertSeries(project string, serverID int64, series hetzner.Series) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO samples (project, server_id, series, ts, value) VALUES (?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	n := 0
+	for name, samples := range series {
+		for _, smp := range samples {
+			res, err := stmt.Exec(project, serverID, name, smp.TS.Unix(), smp.Value)
+			if err != nil {
+				return 0, fmt.Errorf("insert sample: %w", err)
+			}
+			c, _ := res.RowsAffected()
+			n += int(c)
+		}
+	}
+	return n, tx.Commit()
+}
+
+// LastSample is the newest stored sample time for a server.
+func (s *Store) LastSample(project string, serverID int64) (time.Time, bool, error) {
+	var ts sql.NullInt64
+	err := s.db.QueryRow(`SELECT MAX(ts) FROM samples WHERE project = ? AND server_id = ?`, project, serverID).Scan(&ts)
+	if err != nil || !ts.Valid {
+		return time.Time{}, false, err
+	}
+	return time.Unix(ts.Int64, 0).UTC(), true, nil
+}
+
+// InsertSnapshot records one point-in-time value; a repeat of the same key is ignored.
+func (s *Store) InsertSnapshot(project, kind, resource, metric string, ts time.Time, value float64) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO snapshots (project, kind, resource, metric, ts, value) VALUES (?, ?, ?, ?, ?, ?)`,
+		project, kind, resource, metric, ts.Unix(), value)
+	return err
+}
+
+// Snapshots returns the project's snapshots of one kind in [from, to], oldest first.
+func (s *Store) Snapshots(project, kind string, from, to time.Time) ([]SnapshotRow, error) {
+	rows, err := s.db.Query(`
+		SELECT kind, resource, metric, ts, value FROM snapshots
+		WHERE project = ? AND kind = ? AND ts BETWEEN ? AND ?
+		ORDER BY ts, resource, metric`, project, kind, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SnapshotRow
+	for rows.Next() {
+		var r SnapshotRow
+		var ts int64
+		if err := rows.Scan(&r.Kind, &r.Resource, &r.Metric, &ts, &r.Value); err != nil {
+			return nil, err
+		}
+		r.TS = time.Unix(ts, 0).UTC()
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Servers returns the project's servers that existed at any point in [from, to].
+func (s *Store) Servers(project string, from, to time.Time) ([]ServerRow, error) {
+	rows, err := s.db.Query(`
+		SELECT id, name, labels, cores, first_seen, last_seen, deleted_at FROM servers
+		WHERE project = ? AND first_seen <= ? AND (deleted_at IS NULL OR deleted_at >= ?)
+		ORDER BY first_seen, id`, project, to.Unix(), from.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ServerRow
+	for rows.Next() {
+		var r ServerRow
+		var labels string
+		var first, last int64
+		var del sql.NullInt64
+		if err := rows.Scan(&r.ID, &r.Name, &labels, &r.Cores, &first, &last, &del); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(labels), &r.Labels)
+		r.FirstSeen, r.LastSeen = time.Unix(first, 0).UTC(), time.Unix(last, 0).UTC()
+		if del.Valid {
+			d := time.Unix(del.Int64, 0).UTC()
+			r.DeletedAt = &d
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Samples returns one series of one server in [from, to], oldest first.
+func (s *Store) Samples(project string, serverID int64, series string, from, to time.Time) ([]hetzner.Sample, error) {
+	rows, err := s.db.Query(`
+		SELECT ts, value FROM samples
+		WHERE project = ? AND server_id = ? AND series = ? AND ts BETWEEN ? AND ?
+		ORDER BY ts`, project, serverID, series, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []hetzner.Sample
+	for rows.Next() {
+		var ts int64
+		var v float64
+		if err := rows.Scan(&ts, &v); err != nil {
+			return nil, err
+		}
+		out = append(out, hetzner.Sample{TS: time.Unix(ts, 0).UTC(), Value: v})
+	}
+	return out, rows.Err()
+}
+
+// Prune deletes samples and snapshots older than before; it returns the rows removed.
+func (s *Store) Prune(before time.Time) (int64, error) {
+	var total int64
+	for _, table := range []string{"samples", "snapshots"} {
+		res, err := s.db.Exec(`DELETE FROM `+table+` WHERE ts < ?`, before.Unix())
+		if err != nil {
+			return total, fmt.Errorf("prune %s: %w", table, err)
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+	return total, nil
+}
