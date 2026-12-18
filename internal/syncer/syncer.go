@@ -1,0 +1,135 @@
+// Package syncer copies a project's metrics from Hetzner into the local store,
+// starting where the last run stopped, so history survives server rotations.
+package syncer
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/store"
+)
+
+// Step is the resolution stored locally.
+const Step = time.Minute
+
+// MinRemaining: below this many API requests left, sync stops.
+const MinRemaining = 50
+
+// Result summarizes one project's sync.
+type Result struct {
+	Project  string   `json:"project"`
+	Servers  int      `json:"servers"`
+	Samples  int      `json:"samples"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// Sync records servers, samples, traffic counters and storage box usage for
+// project up to now. Rows written before an error stay written.
+func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Store, now time.Time) (Result, error) {
+	res := Result{Project: project}
+	now = now.UTC()
+
+	servers, err := c.Servers(ctx)
+	if err != nil {
+		return res, wrap(project, c, err)
+	}
+	res.Servers = len(servers)
+	if err := st.UpsertServers(project, servers, now); err != nil {
+		return res, err
+	}
+	live := make([]int64, len(servers))
+	for i, s := range servers {
+		live[i] = s.ID
+	}
+	if err := st.MarkDeleted(project, live, now); err != nil {
+		return res, err
+	}
+
+	for _, s := range servers {
+		for metric, v := range map[string]int64{
+			"traffic.ingoing_bytes":  s.IngoingTraffic,
+			"traffic.outgoing_bytes": s.OutgoingTraffic,
+			"traffic.included_bytes": s.IncludedTraffic,
+		} {
+			if err := st.InsertSnapshot(project, "traffic", s.Name, metric, now, float64(v)); err != nil {
+				return res, err
+			}
+		}
+	}
+
+	for _, s := range servers {
+		if err := rateCheck(project, c); err != nil {
+			return res, err
+		}
+		from := now.Add(-hetzner.Retention)
+		if last, ok, err := st.LastSample(project, s.ID); err != nil {
+			return res, err
+		} else if ok {
+			from = last.Add(Step)
+		}
+		if !from.Before(now) {
+			continue
+		}
+		series, err := c.Metrics(ctx, s.ID, from, now, Step)
+		if hetzner.IsNotFound(err) {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("server %s (%d) disappeared during sync", s.Name, s.ID))
+			continue
+		}
+		if err != nil {
+			return res, wrap(project, c, err)
+		}
+		n, err := st.InsertSeries(project, s.ID, series)
+		if err != nil {
+			return res, err
+		}
+		res.Samples += n
+	}
+
+	if err := rateCheck(project, c); err != nil {
+		return res, err
+	}
+	boxes, err := c.StorageBoxes(ctx)
+	switch {
+	case hetzner.IsForbidden(err) || hetzner.IsNotFound(err):
+		res.Warnings = append(res.Warnings, fmt.Sprintf("storage boxes not readable with this token: %v", err))
+	case err != nil:
+		return res, wrap(project, c, err)
+	}
+	for _, b := range boxes {
+		for metric, v := range map[string]int64{
+			"storage.used_bytes":      b.UsedBytes,
+			"storage.data_bytes":      b.DataBytes,
+			"storage.snapshots_bytes": b.SnapshotBytes,
+			"storage.capacity_bytes":  b.CapacityBytes,
+		} {
+			if err := st.InsertSnapshot(project, "storage_box", b.Name, metric, now, float64(v)); err != nil {
+				return res, err
+			}
+		}
+	}
+	return res, nil
+}
+
+func rateCheck(project string, c *hetzner.Client) error {
+	if c.Rate.Limit > 0 && c.Rate.Remaining < MinRemaining {
+		return rateErr(project, c)
+	}
+	return nil
+}
+
+func rateErr(project string, c *hetzner.Client) error {
+	return fmt.Errorf("rate limit low for %s (remaining %d, resets %s); stopped, rows so far are kept",
+		project, c.Rate.Remaining, c.Rate.Reset.Local().Format("15:04"))
+}
+
+func wrap(project string, c *hetzner.Client, err error) error {
+	switch {
+	case hetzner.IsRateLimited(err):
+		return rateErr(project, c)
+	case hetzner.IsUnauthorized(err):
+		return fmt.Errorf("%s: token rejected by Hetzner; run: hcloud-metrics auth set %s", project, project)
+	}
+	return fmt.Errorf("%s: %w", project, err)
+}
