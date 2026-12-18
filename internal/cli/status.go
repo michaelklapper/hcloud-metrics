@@ -33,6 +33,9 @@ func newStatusCmd(env *Env) *cobra.Command {
                  no samples for the window (e.g. a server created seconds ago).
                  Windows up to ~80 min use 10 s samples; longer ones use
                  coarser samples so each server costs one API request.
+                 Hetzner computes short windows (up to ~30 min) from rates
+                 over a few seconds, so maxima are spikier here than in
+                 history, which always asks for long ranges.
   ACTIVE         the floating IP(s) pointing at the server: with blue/green that
                  is the server receiving the traffic ("-" = none)
   volumes        size and which server they are attached to

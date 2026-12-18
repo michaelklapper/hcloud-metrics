@@ -104,6 +104,10 @@ zone, named in `time_zone`. Give times to the owner in that zone.
   - Storage box ≥ 80% full.
   - In `history` only: a day or hour whose disk or network p95 is more than
     3× the median of the whole range (a relative spike).
+- **Live vs history:** Hetzner computes samples of short ranges (up to about
+  30 min: `status`, `watch`) from rates over a few seconds, and samples of
+  long ranges (2 h and more: everything `sync` stores) smoother. Compare
+  maxima only within one view; a live max above the history max is normal.
 - **Disk and network have no absolute limit.** Hetzner publishes none per
   server type. Compare them with the project's own normal levels.
 - **Hetzner has no RAM metric.** If the app is slow but CPU, disk and network

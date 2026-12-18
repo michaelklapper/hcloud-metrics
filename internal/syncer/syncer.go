@@ -96,7 +96,7 @@ func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Stor
 			if wTo.After(now) {
 				wTo = now
 			}
-			series, err := c.Metrics(ctx, s.ID, wFrom, wTo, Step)
+			series, err := c.Metrics(ctx, s.ID, fullRangeStart(wFrom, wTo, window), wTo, Step)
 			if hetzner.IsNotFound(err) {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("server %s (%d) disappeared during sync", s.Name, s.ID))
 				break
@@ -135,6 +135,20 @@ func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Stor
 		}
 	}
 	return res, nil
+}
+
+// fullRangeStart moves a short request's start back by whole steps, so it
+// covers (almost) a full window. Hetzner computes a sample differently for
+// short ranges (up to about 30 minutes: rates over a few seconds, spiky) than
+// for long ones (2 hours and more: smoother); asking for long ranges only
+// keeps every stored sample comparable. Staying on the grid of from keeps the
+// timestamps of the stored samples; those already stored are skipped.
+func fullRangeStart(from, to time.Time, window time.Duration) time.Time {
+	short := window - to.Sub(from)
+	if short <= 0 {
+		return from
+	}
+	return from.Add(-(short / Step) * Step)
 }
 
 func rateCheck(project string, c *hetzner.Client) error {

@@ -76,3 +76,30 @@ func TestScheduleStatusShowsDatabaseSize(t *testing.T) {
 		t.Fatalf("out = %s", out)
 	}
 }
+
+func TestDBGrowthUsesActualSpanWhenYoungerThanAWeek(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	now := env.Now()
+	seed(t, env, func(st *store.Store) {
+		var smp []hetzner.Sample
+		for m := 12 * 60; m > 0; m-- { // the last 12 hours, one per minute
+			smp = append(smp, hetzner.Sample{TS: now.Add(-time.Duration(m) * time.Minute), Value: 1})
+		}
+		st.InsertSeries("myapp-staging", 1, hetzner.Series{"cpu": smp})
+	})
+	out, _, err := run(t, env, "", "db", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		SizeBytes   int64   `json:"size_bytes"`
+		BytesPerDay float64 `json:"growth_bytes_per_day"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	// 12 hours of data: a day adds about twice the current size
+	if got.BytesPerDay < 1.5*float64(got.SizeBytes) {
+		t.Fatalf("growth %.0f B/day for %d B of 12 h data: divided by 7 days instead of 12 h", got.BytesPerDay, got.SizeBytes)
+	}
+}

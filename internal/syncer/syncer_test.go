@@ -138,9 +138,13 @@ func TestSyncResumesFromLastSample(t *testing.T) {
 	if _, err := Sync(context.Background(), "p", c, st, now); err != nil {
 		t.Fatal(err)
 	}
+	// Hetzner smooths short ranges (≤ 30 min) differently from long ones
+	// (≥ 2 h): an incremental run still asks for a full window, on the grid
+	// of the stored samples, so history stays comparable; one request.
 	ws := f.windows[1]
-	if len(ws) != 1 || !ws[0][0].Equal(now.Add(-time.Hour+time.Minute)) {
-		t.Fatalf("second run windows = %v, want one starting at last sample + 60s", ws)
+	wantFrom := now.Add(-time.Hour + time.Minute).Add(-440 * time.Minute)
+	if len(ws) != 1 || !ws[0][0].Equal(wantFrom) || !ws[0][1].Equal(now) {
+		t.Fatalf("second run windows = %v, want one [%v, %v]", ws, wantFrom, now)
 	}
 }
 

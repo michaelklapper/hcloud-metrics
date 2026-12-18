@@ -62,7 +62,8 @@ func newDBCmd(env *Env) *cobra.Command {
 		Use:   "db",
 		Short: "Show how large the local history database is and how fast it grows",
 		Long: fmt.Sprintf(`Shows where the history database is, its size on disk (with SQLite's
-write-ahead log), how much it grew per day over the last 7 days, and what
+write-ahead log), how much it grew per day over the last 7 days (or since
+the first sample, if that is more recent), and what
 size to expect once it holds sync's default %d days (--keep). From then on
 it stays about that size: sync deletes older samples and SQLite reuses the
 space. Per project: servers, samples, snapshots and the time range covered.
@@ -91,15 +92,19 @@ per minute). Reads only the local database, never Hetzner.`, defaultKeepDays),
 			size, _ := dbSize(path)
 			rep := dbReport{Path: path, SizeBytes: size, Projects: []dbProjectRow{}}
 			total, recent := 0, 0
+			span := growthWindow // shorter while the database is younger than that
 			for _, u := range usage {
 				total += u.Samples
 				recent += u.RecentSamples
+				if age := now.Sub(u.Oldest); u.Samples > 0 && age < span {
+					span = max(age, time.Hour)
+				}
 				rep.Projects = append(rep.Projects, dbProjectRow{Project: u.Project, Servers: u.Servers,
 					Samples: u.Samples, Snapshots: u.Snapshots, Oldest: u.Oldest, Newest: u.Newest})
 			}
 			if total > 0 {
 				perSample := float64(size) / float64(total)
-				rep.BytesPerDay = float64(recent) / growthWindow.Hours() * 24 * perSample
+				rep.BytesPerDay = float64(recent) / span.Hours() * 24 * perSample
 				rep.ExpectedBytes = rep.BytesPerDay * defaultKeepDays
 			}
 
@@ -114,9 +119,9 @@ per minute). Reads only the local database, never Hetzner.`, defaultKeepDays),
 			fmt.Fprintf(env.Out, "database  %s\n", rep.Path)
 			fmt.Fprintf(env.Out, "size      %s (with the write-ahead log)\n", humanBytes(float64(rep.SizeBytes)))
 			if rep.BytesPerDay > 0 {
-				fmt.Fprintf(env.Out, "growth    about %s per day over the last 7 days; with sync's default --keep %dd\n"+
+				fmt.Fprintf(env.Out, "growth    about %s per day (measured over %s); with sync's default --keep %dd\n"+
 					"          it levels off around %s (older samples are deleted, the space reused)\n",
-					humanBytes(rep.BytesPerDay), defaultKeepDays, humanBytes(rep.ExpectedBytes))
+					humanBytes(rep.BytesPerDay), spanText(span), defaultKeepDays, humanBytes(rep.ExpectedBytes))
 			} else {
 				fmt.Fprintln(env.Out, "growth    none in the last 7 days")
 			}
@@ -124,6 +129,13 @@ per minute). Reads only the local database, never Hetzner.`, defaultKeepDays),
 			return Render(env.Out, "table", t, nil)
 		},
 	}
+}
+
+func spanText(d time.Duration) string {
+	if d >= 48*time.Hour {
+		return fmt.Sprintf("the last %d days", int(d.Hours()/24))
+	}
+	return fmt.Sprintf("the last %d hours", int(d.Hours()))
 }
 
 func localDay(t time.Time) string {
