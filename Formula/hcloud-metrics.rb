@@ -1,20 +1,30 @@
 # Homebrew formula. This repository doubles as its own tap:
 #
 #   brew tap michaelklapper/hcloud-metrics https://github.com/michaelklapper/hcloud-metrics
-#   brew install --HEAD hcloud-metrics
+#   brew install hcloud-metrics
 #   hcloud-metrics skill install
 #
-# Upgrade with: brew upgrade --fetch-HEAD hcloud-metrics
+# Upgrade with: brew update && brew upgrade hcloud-metrics
+# (--HEAD builds the latest commit on main instead of the latest tag.)
+#
+# The source is fetched with git, so this also works while the repository is
+# private: brew uses your normal git credentials.
+#
+# A release: tag vX.Y.Z on main, push the tag, then update url's tag and
+# revision below and push that commit.
 class HcloudMetrics < Formula
   desc "Read-only metrics for Hetzner Cloud projects: status, history, live watch"
   homepage "https://github.com/michaelklapper/hcloud-metrics"
+  url "https://github.com/michaelklapper/hcloud-metrics.git",
+      tag:      "v0.1.0",
+      revision: "cd2814d221c1cc79a3dc7837c6338395a6c59907"
   head "https://github.com/michaelklapper/hcloud-metrics.git", branch: "main"
 
   depends_on "go" => :build
   depends_on :macos # Keychain and launchd
 
   def install
-    ldflags = "-s -w -X main.version=HEAD-#{Utils.git_short_head}"
+    ldflags = "-s -w -X main.version=#{version}"
     system "go", "build", *std_go_args(ldflags: ldflags), "./cmd/hcloud-metrics"
     generate_completions_from_executable(bin/"hcloud-metrics", "completion")
   end

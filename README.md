@@ -17,12 +17,13 @@ With Homebrew (this repository is its own tap):
 
 ```bash
 brew tap michaelklapper/hcloud-metrics https://github.com/michaelklapper/hcloud-metrics
-brew install --HEAD hcloud-metrics
+brew install hcloud-metrics
 hcloud-metrics skill install       # the Claude Code skill, matching this version
 ```
 
-Upgrade with `brew upgrade --fetch-HEAD hcloud-metrics`, then run
-`hcloud-metrics skill install` again.
+Upgrade with `brew update && brew upgrade hcloud-metrics`, then run
+`hcloud-metrics skill install` again. `brew install --HEAD hcloud-metrics`
+builds the latest commit on `main` instead of the latest release.
 
 From a checkout: `make install` (go install, then `skill install`).
 
