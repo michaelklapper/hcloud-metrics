@@ -11,16 +11,22 @@ CREATE TABLE IF NOT EXISTS servers (
     PRIMARY KEY (project, id)
 );
 
-CREATE TABLE IF NOT EXISTS samples (
+-- one row per metric series of a server; points refer to it by id, so the
+-- names are stored once per series instead of once per sample
+CREATE TABLE IF NOT EXISTS series (
+    id        INTEGER PRIMARY KEY,
     project   TEXT    NOT NULL,
     server_id INTEGER NOT NULL,
-    series    TEXT    NOT NULL,
+    name      TEXT    NOT NULL,
+    UNIQUE (project, server_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS points (
+    series_id INTEGER NOT NULL,
     ts        INTEGER NOT NULL,
     value     REAL    NOT NULL,
-    PRIMARY KEY (project, server_id, series, ts)
+    PRIMARY KEY (series_id, ts)
 ) WITHOUT ROWID;
-
-CREATE INDEX IF NOT EXISTS samples_ts ON samples (ts);
 
 CREATE TABLE IF NOT EXISTS snapshots (
     project  TEXT    NOT NULL,

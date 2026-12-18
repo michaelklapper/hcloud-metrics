@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -277,5 +278,134 @@ func TestUsage(t *testing.T) {
 	}
 	if u[1].Project != "b" || u[1].Samples != 1 {
 		t.Fatalf("b = %+v", u[1])
+	}
+}
+
+// bytesPerSample stores one day of one server (9 series, one sample a
+// minute, realistic values) and returns the database pages used per sample.
+func bytesPerSample(t *testing.T, s *Store) float64 {
+	t.Helper()
+	names := []string{"cpu", "disk.0.iops.read", "disk.0.iops.write", "disk.0.bandwidth.read", "disk.0.bandwidth.write",
+		"network.0.pps.in", "network.0.pps.out", "network.0.bandwidth.in", "network.0.bandwidth.out"}
+	series := hetzner.Series{}
+	n := 0
+	for i, name := range names {
+		for m := range 1440 {
+			series[name] = append(series[name], hetzner.Sample{TS: t0.Add(time.Duration(m) * time.Minute), Value: float64(m*7+i) / 3})
+			n++
+		}
+	}
+	if _, err := s.InsertSeries("myapp-production", 181553850, series); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	var pages, size int64
+	if err := s.db.QueryRow(`PRAGMA page_count`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`PRAGMA page_size`).Scan(&size); err != nil {
+		t.Fatal(err)
+	}
+	return float64(pages*size) / float64(n)
+}
+
+func TestSamplesAreCompact(t *testing.T) {
+	// project and series names once per series, not once per sample
+	b := bytesPerSample(t, open(t))
+	t.Logf("%.1f bytes per sample", b)
+	if b > 35 {
+		t.Fatalf("%.0f bytes per sample, want at most 35", b)
+	}
+}
+
+func TestOpenMigratesVersion2Samples(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE samples (project TEXT NOT NULL, server_id INTEGER NOT NULL, series TEXT NOT NULL, ts INTEGER NOT NULL,
+		  value REAL NOT NULL, PRIMARY KEY (project, server_id, series, ts)) WITHOUT ROWID`,
+		`CREATE INDEX samples_ts ON samples (ts)`,
+		fmt.Sprintf(`INSERT INTO samples VALUES ('p', 1, 'cpu', %d, 10), ('p', 1, 'cpu', %d, 20), ('p', 1, 'disk.0.iops.read', %d, 3), ('q', 2, 'cpu', %d, 4)`,
+			day(1).Unix(), day(2).Unix(), day(1).Unix(), day(3).Unix()),
+		`PRAGMA user_version = 2`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.Samples("p", 1, "cpu", day(0), day(5))
+	if err != nil || len(got) != 2 || got[0].Value != 10 || !got[1].TS.Equal(day(2)) {
+		t.Fatalf("cpu after migration = %+v, %v", got, err)
+	}
+	if last, ok, _ := s.LastSample("q", 2); !ok || !last.Equal(day(3)) {
+		t.Fatalf("LastSample(q, 2) = %v, %v", last, ok)
+	}
+	var old int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('samples', 'samples_ts')`).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("old table and index left: %d, %v", old, err)
+	}
+	// the space VACUUM freed is not parked in the write-ahead log
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() > 0 {
+		t.Fatalf("write-ahead log holds %d bytes after the migration", fi.Size())
+	}
+	// opening again is a no-op
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Samples("p", 1, "disk.0.iops.read", day(0), day(5)); len(got) != 1 {
+		t.Fatalf("reopen lost samples: %+v", got)
+	}
+}
+
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	for range 3 {
+		path := filepath.Join(t.TempDir(), "metrics.db")
+		db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{
+			`CREATE TABLE samples (project TEXT NOT NULL, server_id INTEGER NOT NULL, series TEXT NOT NULL, ts INTEGER NOT NULL,
+			  value REAL NOT NULL, PRIMARY KEY (project, server_id, series, ts)) WITHOUT ROWID`,
+			// enough rows that the migration takes long enough to overlap
+			fmt.Sprintf(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+			  INSERT INTO samples SELECT 'p', 1, 'cpu', %d + i * 60, i FROM n`, day(1).Unix()),
+			`PRAGMA user_version = 2`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db.Close()
+		var wg sync.WaitGroup
+		errs := make(chan error, 2)
+		for range 2 { // a scheduled sync and an interactive command
+			wg.Go(func() {
+				s, err := Open(path)
+				if err == nil {
+					s.Close()
+				}
+				errs <- err
+			})
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent open of a version 2 database: %v", err)
+			}
+		}
 	}
 }

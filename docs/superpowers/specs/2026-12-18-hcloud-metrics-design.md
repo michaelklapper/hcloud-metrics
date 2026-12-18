@@ -94,9 +94,10 @@ Global flags: `--format table|json|csv`, `--home` (data/config dir; default
 ### Storage
 
 SQLite (`modernc.org/sqlite`, pure Go) at `<home>/metrics.db`. Tables: servers
-(project, id, name, labels, cores, first/last seen, deleted_at), samples
-(project, server_id, series, ts, value — PK on the four keys so backfill is
-idempotent), snapshots (project, kind, resource, metric, ts, value) for traffic
+(project, id, name, labels, cores, first/last seen, deleted_at), series
+(id, project, server_id, name: each metric series of a server once) and points
+(series_id, ts, value — PK on (series_id, ts) so backfill is idempotent; about
+25 bytes per sample, schema version 3), snapshots (project, kind, resource, metric, ts, value) for traffic
 and storage boxes. Raw 60 s samples kept 120 days by default (`sync --keep`), then pruned.
 `<home>/projects.json` lists registered projects (names only, no secrets).
 

@@ -25,10 +25,12 @@ var schema string
 type Store struct{ db *sql.DB }
 
 // Open opens (and creates) the database at path in WAL mode with a busy
-// timeout, so a scheduled sync and an interactive read can overlap.
+// timeout, so a scheduled sync and an interactive read can overlap. Every
+// transaction here writes, so each takes the write lock when it begins
+// (_txlock=immediate): two processes cannot both decide to migrate.
 func Open(path string) (*Store, error) {
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
@@ -40,25 +42,35 @@ func Open(path string) (*Store, error) {
 }
 
 // schemaVersion is the user_version a current database carries.
-const schemaVersion = 2
+const schemaVersion = 3
 
-// migrate creates missing tables and upgrades older databases in place.
+// migrate creates missing tables and upgrades older databases in place, in
+// one transaction, so a second process opening the file waits and then
+// finds it current.
 func migrate(db *sql.DB) error {
-	var v int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
 		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	var v int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v == schemaVersion {
+		return nil
 	}
 	if v == 1 {
 		// version 1 had no labels_seen column and no server_specs table
-		if _, err := db.Exec(`ALTER TABLE servers ADD COLUMN labels_seen TEXT NOT NULL DEFAULT '{}'`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE servers ADD COLUMN labels_seen TEXT NOT NULL DEFAULT '{}'`); err != nil {
 			return err
 		}
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := tx.Exec(schema); err != nil {
 		return err
 	}
 	if v == 1 {
-		if _, err := db.Exec(`
+		if _, err := tx.Exec(`
 			UPDATE servers SET labels_seen = (
 				SELECT COALESCE(json_group_object(key, json_array(value)), '{}') FROM json_each(servers.labels));
 			INSERT OR IGNORE INTO server_specs (project, server_id, since, cores)
@@ -66,8 +78,41 @@ func migrate(db *sql.DB) error {
 			return fmt.Errorf("migrate to version 2: %w", err)
 		}
 	}
-	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
+	moved, err := migrateSamples(tx)
+	if err != nil {
+		return fmt.Errorf("migrate to version 3: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if moved {
+		// give the old table's space back to the file system; VACUUM writes
+		// the whole database through the write-ahead log, the checkpoint
+		// moves it into the file and empties the log
+		_, err = db.Exec(`VACUUM; PRAGMA wal_checkpoint(TRUNCATE);`)
+	}
 	return err
+}
+
+// migrateSamples moves the samples table of versions 1 and 2 (project and
+// series name in every row) into series and points. It reports whether there
+// was anything to move.
+func migrateSamples(tx *sql.Tx) (bool, error) {
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'samples'`).Scan(&n); err != nil || n == 0 {
+		return false, err
+	}
+	_, err := tx.Exec(`
+		INSERT OR IGNORE INTO series (project, server_id, name)
+			SELECT DISTINCT project, server_id, series FROM samples;
+		INSERT OR IGNORE INTO points (series_id, ts, value)
+			SELECT se.id, sa.ts, sa.value FROM samples sa
+			JOIN series se ON se.project = sa.project AND se.server_id = sa.server_id AND se.name = sa.series;
+		DROP TABLE samples;`)
+	return err == nil, err
 }
 
 // Close closes the database.
@@ -217,15 +262,25 @@ func (s *Store) InsertSeries(project string, serverID int64, series hetzner.Seri
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
-	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO samples (project, server_id, series, ts, value) VALUES (?, ?, ?, ?, ?)`)
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO points (series_id, ts, value) VALUES (?, ?, ?)`)
 	if err != nil {
 		return 0, err
 	}
 	defer stmt.Close()
 	n := 0
 	for name, samples := range series {
+		if len(samples) == 0 {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO series (project, server_id, name) VALUES (?, ?, ?)`, project, serverID, name); err != nil {
+			return 0, fmt.Errorf("insert series: %w", err)
+		}
+		var id int64
+		if err := tx.QueryRow(`SELECT id FROM series WHERE project = ? AND server_id = ? AND name = ?`, project, serverID, name).Scan(&id); err != nil {
+			return 0, fmt.Errorf("find series: %w", err)
+		}
 		for _, smp := range samples {
-			res, err := stmt.Exec(project, serverID, name, smp.TS.Unix(), smp.Value)
+			res, err := stmt.Exec(id, smp.TS.Unix(), smp.Value)
 			if err != nil {
 				return 0, fmt.Errorf("insert sample: %w", err)
 			}
@@ -239,7 +294,10 @@ func (s *Store) InsertSeries(project string, serverID int64, series hetzner.Seri
 // LastSample is the newest stored sample time for a server.
 func (s *Store) LastSample(project string, serverID int64) (time.Time, bool, error) {
 	var ts sql.NullInt64
-	err := s.db.QueryRow(`SELECT MAX(ts) FROM samples WHERE project = ? AND server_id = ?`, project, serverID).Scan(&ts)
+	// the inner MAX reads one end of each series' primary key, no scan
+	err := s.db.QueryRow(`
+		SELECT MAX((SELECT MAX(ts) FROM points WHERE series_id = series.id)) FROM series
+		WHERE project = ? AND server_id = ?`, project, serverID).Scan(&ts)
 	if err != nil || !ts.Valid {
 		return time.Time{}, false, err
 	}
@@ -340,9 +398,9 @@ func (s *Store) specs(project string, id int64) ([]Spec, error) {
 // Samples returns one series of one server in [from, to], oldest first.
 func (s *Store) Samples(project string, serverID int64, series string, from, to time.Time) ([]hetzner.Sample, error) {
 	rows, err := s.db.Query(`
-		SELECT ts, value FROM samples
-		WHERE project = ? AND server_id = ? AND series = ? AND ts BETWEEN ? AND ?
-		ORDER BY ts`, project, serverID, series, from.Unix(), to.Unix())
+		SELECT p.ts, p.value FROM points p JOIN series s ON s.id = p.series_id
+		WHERE s.project = ? AND s.server_id = ? AND s.name = ? AND p.ts BETWEEN ? AND ?
+		ORDER BY p.ts`, project, serverID, series, from.Unix(), to.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +437,9 @@ func (s *Store) Usage(since time.Time) ([]ProjectUsage, error) {
 		}
 		return byName[p]
 	}
-	rows, err := s.db.Query(`SELECT project, COUNT(*), MIN(ts), MAX(ts), SUM(ts >= ?) FROM samples GROUP BY project`, since.Unix())
+	rows, err := s.db.Query(`
+		SELECT s.project, COUNT(*), MIN(p.ts), MAX(p.ts), SUM(p.ts >= ?)
+		FROM points p JOIN series s ON s.id = p.series_id GROUP BY s.project`, since.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -428,11 +488,13 @@ func (s *Store) Usage(since time.Time) ([]ProjectUsage, error) {
 	return out, nil
 }
 
-// Prune deletes samples and snapshots older than before; it returns the rows removed.
+// Prune deletes samples and snapshots older than before, and series left
+// without samples; it returns the samples and snapshots removed.
 func (s *Store) Prune(before time.Time) (int64, error) {
 	var total int64
 	for _, query := range []string{
-		`DELETE FROM samples WHERE ts < ?`,
+		// per series, along the primary key: no full scan
+		`DELETE FROM points WHERE series_id IN (SELECT id FROM series) AND ts < ?`,
 		`DELETE FROM snapshots WHERE ts < ?`,
 	} {
 		res, err := s.db.Exec(query, before.Unix())
@@ -441,6 +503,9 @@ func (s *Store) Prune(before time.Time) (int64, error) {
 		}
 		n, _ := res.RowsAffected()
 		total += n
+	}
+	if _, err := s.db.Exec(`DELETE FROM series WHERE NOT EXISTS (SELECT 1 FROM points WHERE series_id = series.id)`); err != nil {
+		return total, fmt.Errorf("prune: %w", err)
 	}
 	return total, nil
 }
