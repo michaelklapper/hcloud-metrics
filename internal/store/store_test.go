@@ -256,3 +256,26 @@ func TestOpenMigratesVersion1(t *testing.T) {
 		t.Fatalf("migrated row = %+v", rows[0])
 	}
 }
+
+func TestUsage(t *testing.T) {
+	s := open(t)
+	s.UpsertServers("a", []hetzner.Server{{ID: 1, Name: "web", Cores: 1}}, day(1))
+	s.InsertSeries("a", 1, samples(day(1), day(5), day(9)))
+	s.InsertSeries("b", 2, samples(day(9)))
+	s.InsertSnapshot("a", "traffic", "web", "traffic.outgoing_bytes", day(9), 1)
+	u, err := s.Usage(day(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u) != 2 {
+		t.Fatalf("usage = %+v, want projects a and b", u)
+	}
+	a := u[0]
+	if a.Project != "a" || a.Servers != 1 || a.Samples != 3 || a.RecentSamples != 2 || a.Snapshots != 1 ||
+		!a.Oldest.Equal(day(1)) || !a.Newest.Equal(day(9)) {
+		t.Fatalf("a = %+v", a)
+	}
+	if u[1].Project != "b" || u[1].Samples != 1 {
+		t.Fatalf("b = %+v", u[1])
+	}
+}

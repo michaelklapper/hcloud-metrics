@@ -151,6 +151,9 @@ and the last lines of sync.log, so you can see when the last sync ran.`,
 						}
 					}
 				}
+				if size, ok := dbSize(env.dbPath()); ok {
+					fmt.Fprintf(env.Out, "database: %s (details: hcloud-metrics db)\n", humanBytes(float64(size)))
+				}
 				log := schedule.LogPath(env.Home)
 				b, err := os.ReadFile(filepath.Clean(log))
 				if errors.Is(err, fs.ErrNotExist) {

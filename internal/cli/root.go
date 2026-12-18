@@ -35,7 +35,7 @@ func (e *Env) registry() creds.Registry {
 }
 
 func (e *Env) openStore() (*store.Store, error) {
-	return store.Open(filepath.Join(e.Home, "metrics.db"))
+	return store.Open(e.dbPath())
 }
 
 // Version is set by main from the build (-ldflags "-X main.version=…").

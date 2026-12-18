@@ -50,6 +50,7 @@ permission **Read**. Every Hetzner project needs its own token.
 | `history <project>` | Shows per-day or per-hour avg/p95/max from the local database, which server was active, plus rotation and resize events, storage trend and flags. |
 | `watch <project>` | Live view that refreshes every 15 s, with an event log of servers appearing, relabeled or deleted and the floating IP and volume moving. |
 | `schedule install\|uninstall\|status` | Manages the launchd agent that runs `sync` every 15 min. |
+| `db` | Shows the history database's size, growth per day and the size to expect at `--keep 400d`, per project. |
 | `skill install\|uninstall\|show` | Installs the Claude Code skill built into the binary. |
 
 `status`, `watch` and `history` take `-l app=myapp` to select servers by
@@ -76,7 +77,9 @@ Hetzner keeps server metrics for 30 days, and deletes them together with the
 server. A blue/green rotation replaces the server, so without a local
 copy the history would end at every rotation. `sync` stores everything in
 `~/Library/Application Support/hcloud-metrics/metrics.db` (SQLite; kept for
-400 days, see `sync --keep`).
+400 days, see `sync --keep`). One server adds about 13,000 samples a day;
+`hcloud-metrics db` shows the current size, how fast it grows and where it
+levels off, and `schedule status` shows the size too.
 
 ## Limits
 

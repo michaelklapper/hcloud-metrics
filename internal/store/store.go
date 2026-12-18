@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
@@ -356,6 +357,75 @@ func (s *Store) Samples(project string, serverID int64, series string, from, to 
 		out = append(out, hetzner.Sample{TS: time.Unix(ts, 0).UTC(), Value: v})
 	}
 	return out, rows.Err()
+}
+
+// ProjectUsage is how much one project holds in the database.
+type ProjectUsage struct {
+	Project        string    `json:"project"`
+	Servers        int       `json:"servers"`
+	Samples        int       `json:"samples"`
+	RecentSamples  int       `json:"recent_samples"` // since the time given to Usage
+	Snapshots      int       `json:"snapshots"`
+	Oldest, Newest time.Time `json:"-"`
+}
+
+// Usage counts rows per project, oldest first by project name; RecentSamples
+// counts samples at or after since.
+func (s *Store) Usage(since time.Time) ([]ProjectUsage, error) {
+	byName := map[string]*ProjectUsage{}
+	get := func(p string) *ProjectUsage {
+		if byName[p] == nil {
+			byName[p] = &ProjectUsage{Project: p}
+		}
+		return byName[p]
+	}
+	rows, err := s.db.Query(`SELECT project, COUNT(*), MIN(ts), MAX(ts), SUM(ts >= ?) FROM samples GROUP BY project`, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var p string
+		var n, recent int
+		var oldest, newest int64
+		if err := rows.Scan(&p, &n, &oldest, &newest, &recent); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		u := get(p)
+		u.Samples, u.RecentSamples = n, recent
+		u.Oldest, u.Newest = time.Unix(oldest, 0).UTC(), time.Unix(newest, 0).UTC()
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, c := range []struct {
+		query string
+		set   func(*ProjectUsage, int)
+	}{
+		{`SELECT project, COUNT(*) FROM servers GROUP BY project`, func(u *ProjectUsage, n int) { u.Servers = n }},
+		{`SELECT project, COUNT(*) FROM snapshots GROUP BY project`, func(u *ProjectUsage, n int) { u.Snapshots = n }},
+	} {
+		rows, err := s.db.Query(c.query)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var p string
+			var n int
+			if err := rows.Scan(&p, &n); err != nil {
+				return nil, errors.Join(err, rows.Close())
+			}
+			c.set(get(p), n)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]ProjectUsage, 0, len(byName))
+	for _, u := range byName {
+		out = append(out, *u)
+	}
+	slices.SortFunc(out, func(a, b ProjectUsage) int { return strings.Compare(a.Project, b.Project) })
+	return out, nil
 }
 
 // Prune deletes samples and snapshots older than before; it returns the rows removed.
