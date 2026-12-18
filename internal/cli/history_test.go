@@ -197,3 +197,40 @@ func TestHistoryDeletionWindow(t *testing.T) {
 		t.Errorf("want %q in:\n%s", want, out)
 	}
 }
+
+func TestHistoryTimesUTCInJSONAndZoneInTable(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("CET", 3600)
+	defer func() { time.Local = old }()
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		st.UpsertServers("myapp-staging", []hetzner.Server{{ID: 1, Name: "web", Cores: 1}}, dec(15))
+		st.InsertSeries("myapp-staging", 1, hetzner.Series{"cpu": hourly(dec(15), 10)})
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		TimeZone string `json:"time_zone"`
+		From     string `json:"from"`
+		Rows     []struct {
+			Bucket string `json:"bucket"`
+			Start  string `json:"start"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.TimeZone != "CET (UTC+01:00)" || !strings.HasSuffix(got.From, "Z") || got.Rows[0].Start != "2026-12-14T23:00:00Z" || got.Rows[0].Bucket != "2026-12-15" {
+		t.Fatalf("parsed = %+v", got)
+	}
+	out, _, err = run(t, env, "", "history", "myapp-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "times in CET (UTC+01:00)") {
+		t.Fatalf("table does not name the zone:\n%s", out)
+	}
+}

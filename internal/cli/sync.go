@@ -3,11 +3,20 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/syncer"
 	"github.com/spf13/cobra"
 )
+
+// syncRow is one project's sync result in -o json / csv.
+type syncRow struct {
+	syncer.Result
+	RateRemaining int    `json:"rate_remaining"`
+	Error         string `json:"error,omitempty"`
+}
 
 func newSyncCmd(env *Env) *cobra.Command {
 	var verbose bool
@@ -25,10 +34,14 @@ it every 15 minutes) and once more right before a rotation.
 
 Without arguments all registered projects are synced. A project that fails
 does not stop the others; the exit code is 1 if any failed. Samples older
-than --keep are deleted afterwards.`,
+than --keep are deleted afterwards.
+
+Output: nothing by default (it runs from launchd), one line per project with
+-v, or a result per project with -o json / -o csv.`,
 		Example: `  hcloud-metrics sync
   hcloud-metrics sync myapp-staging -v
-  hcloud-metrics sync --keep 180d`,
+  hcloud-metrics sync --keep 180d
+  hcloud-metrics sync -o json | jq '.projects[] | {project, samples}'`,
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			keepFor, err := parseSpan(keep)
@@ -45,11 +58,15 @@ than --keep are deleted afterwards.`,
 			}
 			defer st.Close()
 
+			tableOut := strings.ToLower(env.Format) == "table" || env.Format == ""
+			verbose = verbose && tableOut // keep json and csv parseable
 			failed := 0
+			var rows []syncRow
 			for _, p := range projects {
 				c, err := clientFor(env, p)
 				if err != nil {
 					fmt.Fprintf(env.Err, "ERROR %s: %v\n", p, err)
+					rows = append(rows, syncRow{Result: syncer.Result{Project: p}, Error: err.Error()})
 					failed++
 					continue
 				}
@@ -59,11 +76,16 @@ than --keep are deleted afterwards.`,
 				for _, w := range res.Warnings {
 					fmt.Fprintf(env.Err, "WARN %s: %s\n", p, w)
 				}
+				row := syncRow{Result: res, RateRemaining: c.Rate.Remaining}
+				row.Project = p
 				if err != nil {
 					fmt.Fprintf(env.Err, "ERROR %s: %v\n", p, err)
+					row.Error = err.Error()
+					rows = append(rows, row)
 					failed++
 					continue
 				}
+				rows = append(rows, row)
 				if verbose {
 					fmt.Fprintf(env.Out, "%s: %d servers, %d new samples, %d API requests left this hour\n",
 						p, res.Servers, res.Samples, c.Rate.Remaining)
@@ -75,6 +97,18 @@ than --keep are deleted afterwards.`,
 			}
 			if verbose && pruned > 0 {
 				fmt.Fprintf(env.Out, "pruned %d rows older than %s\n", pruned, keep)
+			}
+			if !tableOut {
+				t := Table{Columns: []string{"project", "servers", "new_samples", "rate_remaining", "error"}}
+				for _, r := range rows {
+					t.Rows = append(t.Rows, []string{r.Project, strconv.Itoa(r.Servers), strconv.Itoa(r.Samples), strconv.Itoa(r.RateRemaining), r.Error})
+				}
+				if rows == nil {
+					rows = []syncRow{}
+				}
+				if err := Render(env.Out, env.Format, t, map[string]any{"projects": rows, "pruned_rows": pruned}); err != nil {
+					return err
+				}
 			}
 			if failed > 0 {
 				return fmt.Errorf("%d of %d projects failed", failed, len(projects))

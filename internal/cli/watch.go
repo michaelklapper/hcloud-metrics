@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
@@ -46,12 +48,20 @@ allows a fixed number per hour (typically 3600). When fewer than 300 are
 left, the interval doubles (up to 2 minutes) and the footer says so.
 
 Watch reads live from Hetzner; it does not write to the history database.
-Run "sync" afterwards to keep the rotation in the history.`,
+Run "sync" afterwards to keep the rotation in the history.
+
+-o json prints one JSON object per refresh, one per line (no screen
+clearing): the project state, the events new in that refresh, and the rate
+limit. Handy for scripts and for Claude Code.`,
 		Example: `  hcloud-metrics watch myapp-staging
-  hcloud-metrics watch myapp-production --interval 30s`,
+  hcloud-metrics watch myapp-production --interval 30s
+  hcloud-metrics watch myapp-staging --ticks 6 -o json`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if f := strings.ToLower(env.Format); f != "table" && f != "json" {
+				return fmt.Errorf("watch prints table or json, not %q", env.Format)
+			}
 			if interval < watchMinPeriod {
 				return fmt.Errorf("--interval must be at least %s", watchMinPeriod)
 			}
@@ -73,7 +83,8 @@ Run "sync" afterwards to keep the rotation in the history.`,
 }
 
 func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, interval time.Duration, ticks int) error {
-	clear := isTerminal(env.Out)
+	jsonOut := strings.ToLower(env.Format) == "json"
+	clear := !jsonOut && isTerminal(env.Out)
 	var prev *watch.State
 	var events []watch.Event
 	period := interval
@@ -89,12 +100,14 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			return nil // Ctrl-C during a refresh
 		}
 		var problem string
+		var fresh []watch.Event
 		if err != nil {
 			problem = describeErr(project, err).Error()
 		} else {
 			cur := stateOf(ps)
 			if prev != nil {
-				events = append(events, watch.Diff(*prev, cur, now)...)
+				fresh = watch.Diff(*prev, cur, now)
+				events = append(events, fresh...)
 				if len(events) > watchEventsKept {
 					events = events[len(events)-watchEventsKept:]
 				}
@@ -109,10 +122,24 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 			period = interval
 		}
 
-		if clear {
-			fmt.Fprint(env.Out, "\033[H\033[2J")
+		if jsonOut {
+			if fresh == nil {
+				fresh = []watch.Event{}
+			}
+			tick := watchTick{CollectedAt: now.Format(time.RFC3339), Events: fresh, Error: problem,
+				RateRemaining: c.Rate.Remaining, RateLimit: c.Rate.Limit, NextRefresh: period.String()}
+			if err == nil {
+				tick.Project = &ps
+			}
+			if err := json.NewEncoder(env.Out).Encode(tick); err != nil {
+				return err
+			}
+		} else {
+			if clear {
+				fmt.Fprint(env.Out, "\033[H\033[2J")
+			}
+			drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow)
 		}
-		drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow)
 
 		if ticks != 0 && i == ticks-1 {
 			break
@@ -120,6 +147,17 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 		env.Sleep(ctx, period)
 	}
 	return nil
+}
+
+// watchTick is one refresh in -o json.
+type watchTick struct {
+	CollectedAt   string         `json:"collected_at"`
+	Project       *projectStatus `json:"project,omitempty"`
+	Events        []watch.Event  `json:"events"`
+	Error         string         `json:"error,omitempty"`
+	RateRemaining int            `json:"rate_remaining"`
+	RateLimit     int            `json:"rate_limit"`
+	NextRefresh   string         `json:"next_refresh"`
 }
 
 func stateOf(ps projectStatus) watch.State {
@@ -137,7 +175,7 @@ func stateOf(ps projectStatus) watch.State {
 }
 
 func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, period time.Duration, slow bool) {
-	fmt.Fprintf(w, "watch %s · %s · metrics: last %s\n\n", project, now.Local().Format("15:04:05"), watchWindow)
+	fmt.Fprintf(w, "watch %s · %s · metrics: last %s\n\n", project, now.Local().Format("15:04:05 MST"), watchWindow)
 	if ok {
 		if len(ps.Servers) == 0 {
 			fmt.Fprintln(w, "no servers")
@@ -148,6 +186,7 @@ func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok 
 				t.Rows[i] = append(t.Rows[i], labelString(s.Labels))
 			}
 			_ = Render(w, "table", t, nil)
+			fmt.Fprintln(w, cpuNote)
 		}
 		fmt.Fprintln(w)
 		for _, f := range ps.FloatingIPs {

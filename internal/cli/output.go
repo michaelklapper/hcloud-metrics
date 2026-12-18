@@ -57,6 +57,13 @@ func humanBytes(b float64) string { return units.Bytes(b) }
 // humanRate formats bytes per second.
 func humanRate(b float64) string { return humanBytes(b) + "/s" }
 
+// zoneLabel names the local time zone at t, e.g. "CET (UTC+01:00)".
+func zoneLabel(t time.Time) string {
+	l := t.In(time.Local)
+	name, _ := l.Zone()
+	return name + " (UTC" + l.Format("-07:00") + ")"
+}
+
 func pct(v float64) string { return fmt.Sprintf("%.1f%%", v) }
 
 func num(v float64) string { return strconv.FormatFloat(v, 'f', 1, 64) }

@@ -232,3 +232,37 @@ func TestStatusNoSamplesShowsDashNotZero(t *testing.T) {
 		t.Fatalf("no samples must not look like an idle server:\n%s", out)
 	}
 }
+
+func TestStatusExplainsCPUScale(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7, cpu: "180"}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "VCPUS") || !regexpLine(out, "myapp-staging-1", "90.0%") || !strings.Contains(out, "Hetzner console") {
+		t.Fatalf("CPU scale not explained:\n%s", out)
+	}
+	out, _, err = run(t, env, "", "status", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Projects []struct {
+			Servers []struct {
+				CPU struct {
+					Avg float64 `json:"avg"`
+				} `json:"cpu"`
+				CPUHetzner struct {
+					Avg float64 `json:"avg"`
+				} `json:"cpu_hetzner"`
+			} `json:"servers"`
+		} `json:"projects"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if s := got.Projects[0].Servers[0]; s.CPU.Avg != 90 || s.CPUHetzner.Avg != 180 {
+		t.Fatalf("cpu = %v, cpu_hetzner = %v; want 90 and 180", s.CPU.Avg, s.CPUHetzner.Avg)
+	}
+}

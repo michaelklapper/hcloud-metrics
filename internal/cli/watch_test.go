@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -112,5 +113,42 @@ func TestWatchShowsServerWarnings(t *testing.T) {
 	}
 	if !strings.Contains(out, "myapp-staging-1") || !strings.Contains(out, "metrics not ready") {
 		t.Fatalf("out:\n%s", out)
+	}
+}
+
+func TestWatchJSONLines(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "watch", "myapp-staging", "--ticks", "2", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 2 || strings.Contains(out, "\033") {
+		t.Fatalf("want 2 JSON lines, no escape codes:\n%s", out)
+	}
+	for _, l := range lines {
+		var tick struct {
+			CollectedAt string `json:"collected_at"`
+			Project     struct {
+				Name    string `json:"name"`
+				Servers []any  `json:"servers"`
+			} `json:"project"`
+			Events []any `json:"events"`
+		}
+		if err := json.Unmarshal([]byte(l), &tick); err != nil {
+			t.Fatalf("line %q: %v", l, err)
+		}
+		if !strings.HasSuffix(tick.CollectedAt, "Z") || tick.Project.Name != "myapp-staging" || len(tick.Project.Servers) != 1 || tick.Events == nil {
+			t.Fatalf("tick = %+v", tick)
+		}
+	}
+}
+
+func TestWatchRejectsCSV(t *testing.T) {
+	env := testEnv(t, projectAPI{servers: web7}.handler(t))
+	register(t, env, "myapp-staging", "t")
+	if _, _, err := run(t, env, "", "watch", "myapp-staging", "--ticks", "1", "-o", "csv"); err == nil {
+		t.Fatal("want an error for -o csv")
 	}
 }

@@ -42,7 +42,8 @@ type serverStatus struct {
 	Labels          map[string]string `json:"labels"`
 	Cores           int               `json:"cores"`
 	MetricsMissing  bool              `json:"metrics_missing,omitempty"`
-	CPU             statsJSON         `json:"cpu"`
+	CPU             statsJSON         `json:"cpu"`         // percent of all vCPUs, 0–100
+	CPUHetzner      statsJSON         `json:"cpu_hetzner"` // as the Hetzner console shows it, 0–100×cores
 	DiskReadBps     statsJSON         `json:"disk_read_bytes_per_s"`
 	DiskWriteBps    statsJSON         `json:"disk_write_bytes_per_s"`
 	DiskReadIOPS    statsJSON         `json:"disk_read_iops"`
@@ -116,6 +117,7 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 		default:
 			cpu := analyze.Compute(analyze.NormalizeCPU(series["cpu"], s.Cores))
 			ss.CPU = toJSON(cpu)
+			ss.CPUHetzner = toJSON(analyze.Compute(series["cpu"]))
 			ss.DiskReadBps = toJSON(analyze.Compute(series["disk.0.bandwidth.read"]))
 			ss.DiskWriteBps = toJSON(analyze.Compute(series["disk.0.bandwidth.write"]))
 			ss.DiskReadIOPS = toJSON(analyze.Compute(series["disk.0.iops.read"]))
@@ -178,10 +180,10 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 
 // serverTable is the per-server table shared by status and watch.
 func serverTable(projects []projectStatus) Table {
-	t := Table{Columns: []string{"project", "server", "status", "cpu_avg", "cpu_max", "disk_r", "disk_w", "iops_r/w", "net_in", "net_out", "traffic"}}
+	t := Table{Columns: []string{"project", "server", "status", "vcpus", "cpu_avg", "cpu_max", "disk_r", "disk_w", "iops_r/w", "net_in", "net_out", "traffic"}}
 	for _, p := range projects {
 		for _, s := range p.Servers {
-			row := []string{p.Name, s.Name, s.Status}
+			row := []string{p.Name, s.Name, s.Status, strconv.Itoa(s.Cores)}
 			if s.MetricsMissing {
 				row = append(row, "-", "-", "-", "-", "-", "-", "-")
 			} else {
@@ -199,6 +201,9 @@ func serverTable(projects []projectStatus) Table {
 	}
 	return t
 }
+
+// cpuNote explains the CPU columns next to the server table.
+const cpuNote = "cpu: share of all vCPUs (100% = every core busy). The Hetzner console adds the cores up instead: 90% here on 2 vCPUs is 180% there."
 
 // stat formats v, or "-" when the window held no samples (which is not the
 // same as an idle server).

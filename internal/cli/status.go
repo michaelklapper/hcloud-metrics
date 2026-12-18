@@ -23,7 +23,9 @@ func newStatusCmd(env *Env) *cobra.Command {
 		Short: "Show the current state: servers, volumes, floating IPs, storage boxes, flags",
 		Long: `Reads the current state straight from Hetzner (not from the local history):
 
-  servers        CPU (percent of the whole server, all cores), disk throughput
+  servers        CPU (percent of the whole server, all vCPUs: 100 % = every
+                 core busy; the Hetzner console instead adds the cores up,
+                 so 90 % here on 2 vCPUs is 180 % there), disk throughput
                  and IOPS, network throughput — average and maximum over the
                  last --window — plus outgoing traffic against the included
                  traffic of the billing period. "-" means Hetzner returned
@@ -118,7 +120,7 @@ func renderStatus(w io.Writer, format string, now time.Time, window time.Duratio
 		return Render(w, format, Table{}, nil) // reports the unknown format
 	}
 
-	fmt.Fprintf(w, "status at %s (metrics: last %s)\n\n", now.Local().Format("2006-01-02 15:04:05"), window)
+	fmt.Fprintf(w, "status at %s (metrics: last %s)\n\n", now.Local().Format("2006-01-02 15:04:05 MST"), window)
 	hasServers := false
 	for _, p := range results {
 		if len(p.Servers) == 0 {
@@ -131,6 +133,7 @@ func renderStatus(w io.Writer, format string, now time.Time, window time.Duratio
 		if err := Render(w, "table", serverTable(results), nil); err != nil {
 			return err
 		}
+		fmt.Fprintln(w, cpuNote)
 	}
 
 	vt := Table{Columns: []string{"project", "volume", "size", "attached_to"}}

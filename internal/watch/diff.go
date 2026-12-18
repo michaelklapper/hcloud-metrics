@@ -22,8 +22,8 @@ type State struct {
 
 // Event is one observed change.
 type Event struct {
-	At   time.Time
-	Text string
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
 }
 
 // Diff lists the changes from prev to cur, servers first, in ID order.

@@ -47,6 +47,7 @@ type boxTrend struct {
 
 type historyReport struct {
 	Project      string         `json:"project"`
+	TimeZone     string         `json:"time_zone"` // of bucket labels and table times; JSON times are UTC
 	From         time.Time      `json:"from"`
 	To           time.Time      `json:"to"`
 	By           string         `json:"by"`
@@ -67,10 +68,15 @@ and periods older than Hetzner's 30 days. Run "sync <project>" first for
 up-to-date numbers.
 
 Each row is one server in one day/hour:
-  CPU            avg / p95 / max, percent of the whole server (all cores)
+  CPU            avg / p95 / max, percent of the whole server (all vCPUs;
+                 the Hetzner console shows it multiplied by the vCPUs)
   DISK_R/W       p95 of disk read/write throughput
   IOPS_R/W       p95 of read/write operations per second
   NET_IN/OUT     p95 of public network throughput
+
+Days and hours are in your Mac's time zone, named in the header (e.g. CET).
+In -o json every timestamp is UTC ("…Z"); "bucket" is the local day/hour label
+and "time_zone" names the zone.
 
 EVENTS shows when servers were created (Hetzner's creation time) and the
 window in which they were deleted (between the last sync that saw them and
@@ -141,7 +147,7 @@ Hetzner has no RAM metric.`,
 }
 
 func buildHistory(st *store.Store, project string, from, to time.Time, size time.Duration, by, serverName string, groups map[string]bool) (historyReport, error) {
-	rep := historyReport{Project: project, From: from, To: to, By: by, Rows: []historyRow{}, Events: []historyEvent{}, Flags: []analyze.Flag{}, StorageBoxes: []boxTrend{}}
+	rep := historyReport{Project: project, TimeZone: zoneLabel(to), From: from.UTC(), To: to.UTC(), By: by, Rows: []historyRow{}, Events: []historyEvent{}, Flags: []analyze.Flag{}, StorageBoxes: []boxTrend{}}
 	label := func(t time.Time) string {
 		if size >= 24*time.Hour {
 			return t.Format("2006-01-02")
@@ -171,7 +177,7 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 		row := func(start time.Time) *historyRow {
 			r, ok := rows[start]
 			if !ok {
-				r = &historyRow{Bucket: label(start), Start: start, Server: s.Name, ServerID: s.ID, Series: map[string]statsJSON{}}
+				r = &historyRow{Bucket: label(start), Start: start.UTC(), Server: s.Name, ServerID: s.ID, Series: map[string]statsJSON{}}
 				rows[start] = r
 			}
 			return r
@@ -274,8 +280,8 @@ func renderHistory(w io.Writer, format string, rep historyReport) error {
 		return Render(w, format, t, rep)
 	}
 
-	fmt.Fprintf(w, "%s history %s → %s (per %s, times local)\n\n", rep.Project,
-		rep.From.Local().Format("2006-01-02 15:04"), rep.To.Local().Format("2006-01-02 15:04"), rep.By)
+	fmt.Fprintf(w, "%s history %s → %s (per %s, times in %s)\n\n", rep.Project,
+		rep.From.Local().Format("2006-01-02 15:04"), rep.To.Local().Format("2006-01-02 15:04"), rep.By, rep.TimeZone)
 	if err := Render(w, "table", t, nil); err != nil {
 		return err
 	}
