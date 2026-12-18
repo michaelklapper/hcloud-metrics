@@ -47,6 +47,7 @@ type serverStatus struct {
 }
 
 type volumeStatus struct {
+	ID       int64  `json:"id"`
 	Name     string `json:"name"`
 	SizeGB   int    `json:"size_gb"`
 	ServerID *int64 `json:"server_id"`
@@ -54,6 +55,7 @@ type volumeStatus struct {
 }
 
 type fipStatus struct {
+	ID       int64  `json:"id"`
 	Name     string `json:"name"`
 	IP       string `json:"ip"`
 	ServerID *int64 `json:"server_id"`
@@ -131,14 +133,14 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 		return ps, err
 	}
 	for _, v := range vols {
-		ps.Volumes = append(ps.Volumes, volumeStatus{Name: v.Name, SizeGB: v.SizeGB, ServerID: v.ServerID, Server: serverName(v.ServerID)})
+		ps.Volumes = append(ps.Volumes, volumeStatus{ID: v.ID, Name: v.Name, SizeGB: v.SizeGB, ServerID: v.ServerID, Server: serverName(v.ServerID)})
 	}
 	fips, err := c.FloatingIPs(ctx)
 	if err != nil {
 		return ps, err
 	}
 	for _, f := range fips {
-		ps.FloatingIPs = append(ps.FloatingIPs, fipStatus{Name: f.Name, IP: f.IP, ServerID: f.ServerID, Server: serverName(f.ServerID)})
+		ps.FloatingIPs = append(ps.FloatingIPs, fipStatus{ID: f.ID, Name: f.Name, IP: f.IP, ServerID: f.ServerID, Server: serverName(f.ServerID)})
 	}
 	boxes, err := c.StorageBoxes(ctx)
 	switch {
@@ -183,4 +185,13 @@ func serverTable(projects []projectStatus) Table {
 		}
 	}
 	return t
+}
+
+func sortedLabelKeys(l map[string]string) []string {
+	keys := make([]string, 0, len(l))
+	for k := range l {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }

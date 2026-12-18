@@ -1,0 +1,195 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/watch"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+)
+
+func init() { extraCommands = append(extraCommands, newWatchCmd) }
+
+const (
+	watchWindow     = 5 * time.Minute
+	watchMinPeriod  = 5 * time.Second
+	watchMaxPeriod  = 2 * time.Minute
+	watchLowRate    = 300 // below this many requests left, slow down
+	watchEventsKept = 20
+)
+
+func newWatchCmd(env *Env) *cobra.Command {
+	var interval time.Duration
+	var ticks int
+	cmd := &cobra.Command{
+		Use:   "watch <project>",
+		Short: "Live view for deploys and server rotations (refreshes until Ctrl-C)",
+		Long: `Redraws the project's state every --interval until you press Ctrl-C:
+
+  - every server with its labels and status, CPU/disk/network averaged over
+    the last 5 minutes, traffic
+  - which server each floating IP points at and each volume is attached to
+  - an event log of what changed between refreshes: servers appearing
+    (e.g. app=myapp-pending during a rotation), labels or status changing,
+    servers being deleted, the floating IP and volume moving
+
+Servers are followed by what the project contains, not by ID, so the new
+server of a rotation shows up on its own.
+
+Each refresh costs about 4 + (number of servers) API requests. Hetzner
+allows a fixed number per hour (typically 3600). When fewer than 300 are
+left, the interval doubles (up to 2 minutes) and the footer says so.
+
+Watch reads live from Hetzner; it does not write to the history database.
+Run "sync" afterwards to keep the rotation in the history.`,
+		Example: `  hcloud-metrics watch myapp-staging
+  hcloud-metrics watch myapp-production --interval 30s`,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeProjects(env),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if interval < watchMinPeriod {
+				return fmt.Errorf("--interval must be at least %s", watchMinPeriod)
+			}
+			projects, err := projectsOrAll(args, env.registry())
+			if err != nil {
+				return err
+			}
+			project := projects[0]
+			c, err := clientFor(env, project)
+			if err != nil {
+				return err
+			}
+			return runWatch(cmd.Context(), env, c, project, interval, ticks)
+		},
+	}
+	cmd.Flags().DurationVar(&interval, "interval", 15*time.Second, "time between refreshes (at least 5s)")
+	cmd.Flags().IntVar(&ticks, "ticks", 0, "stop after this many refreshes (0 = until Ctrl-C)")
+	return cmd
+}
+
+func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, interval time.Duration, ticks int) error {
+	clear := isTerminal(env.Out)
+	var prev *watch.State
+	var events []watch.Event
+	period := interval
+	for i := 0; ticks == 0 || i < ticks; i++ {
+		if ctx.Err() != nil {
+			return nil
+		}
+		now := env.Now().UTC()
+		tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		ps, err := collectLive(tctx, c, project, now, watchWindow)
+		cancel()
+		if ctx.Err() != nil {
+			return nil // Ctrl-C during a refresh
+		}
+		var problem string
+		if err != nil {
+			problem = describeErr(project, err).Error()
+		} else {
+			cur := stateOf(ps)
+			if prev != nil {
+				events = append(events, watch.Diff(*prev, cur, now)...)
+				if len(events) > watchEventsKept {
+					events = events[len(events)-watchEventsKept:]
+				}
+			}
+			prev = &cur
+		}
+
+		slow := c.Rate.Limit > 0 && c.Rate.Remaining < watchLowRate
+		if slow {
+			period = min(period*2, watchMaxPeriod)
+		} else {
+			period = interval
+		}
+
+		if clear {
+			fmt.Fprint(env.Out, "\033[H\033[2J")
+		}
+		drawWatch(env.Out, project, now, ps, err == nil, events, problem, c.Rate, period, slow)
+
+		if ticks != 0 && i == ticks-1 {
+			break
+		}
+		env.Sleep(ctx, period)
+	}
+	return nil
+}
+
+func stateOf(ps projectStatus) watch.State {
+	st := watch.State{Servers: map[int64]hetzner.Server{}, Volumes: map[int64]hetzner.Volume{}, FloatingIPs: map[int64]hetzner.FloatingIP{}}
+	for _, s := range ps.Servers {
+		st.Servers[s.ID] = hetzner.Server{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels}
+	}
+	for _, v := range ps.Volumes {
+		st.Volumes[v.ID] = hetzner.Volume{ID: v.ID, Name: v.Name, ServerID: v.ServerID}
+	}
+	for _, f := range ps.FloatingIPs {
+		st.FloatingIPs[f.ID] = hetzner.FloatingIP{ID: f.ID, Name: f.Name, IP: f.IP, ServerID: f.ServerID}
+	}
+	return st
+}
+
+func drawWatch(w io.Writer, project string, now time.Time, ps projectStatus, ok bool, events []watch.Event, problem string, rate hetzner.RateLimit, period time.Duration, slow bool) {
+	fmt.Fprintf(w, "watch %s · %s · metrics: last %s\n\n", project, now.Local().Format("15:04:05"), watchWindow)
+	if ok {
+		if len(ps.Servers) == 0 {
+			fmt.Fprintln(w, "no servers")
+		} else {
+			t := serverTable([]projectStatus{ps})
+			t.Columns = append(t.Columns, "labels")
+			for i, s := range ps.Servers {
+				t.Rows[i] = append(t.Rows[i], labelString(s.Labels))
+			}
+			_ = Render(w, "table", t, nil)
+		}
+		fmt.Fprintln(w)
+		for _, f := range ps.FloatingIPs {
+			fmt.Fprintf(w, "floating ip %-15s → %s\n", f.IP, f.Server)
+		}
+		for _, v := range ps.Volumes {
+			fmt.Fprintf(w, "volume %-20s → %s\n", v.Name, v.Server)
+		}
+		for _, f := range ps.Flags {
+			fmt.Fprintf(w, "FLAG %s: %s\n", f.Resource, f.Reason)
+		}
+	}
+	fmt.Fprintln(w, "\nEVENTS:")
+	if len(events) == 0 {
+		fmt.Fprintln(w, "  (none yet)")
+	}
+	for _, e := range events {
+		fmt.Fprintf(w, "  %s  %s\n", e.At.Local().Format("15:04:05"), e.Text)
+	}
+	fmt.Fprintln(w)
+	if problem != "" {
+		fmt.Fprintf(w, "last refresh failed: %s\n", problem)
+	}
+	footer := fmt.Sprintf("rate limit %d/%d · next refresh in %s · Ctrl-C to stop", rate.Remaining, rate.Limit, period)
+	if slow {
+		footer = "rate limit low — slowing down · " + footer
+	}
+	fmt.Fprintln(w, footer)
+}
+
+func labelString(l map[string]string) string {
+	s := ""
+	for _, k := range sortedLabelKeys(l) {
+		if s != "" {
+			s += ","
+		}
+		s += k + "=" + l[k]
+	}
+	return s
+}
+
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd()))
+}

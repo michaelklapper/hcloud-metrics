@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +33,7 @@ func testEnv(t *testing.T, h http.HandlerFunc) *Env {
 			c.CloudBase, c.BoxBase = srv.URL, srv.URL
 			return c
 		},
-		Sleep: func(time.Duration) {},
+		Sleep: func(context.Context, time.Duration) {},
 	}
 }
 
@@ -58,4 +59,32 @@ func run(t *testing.T, env *Env, stdin string, args ...string) (string, string, 
 	cmd.SetErr(&errOut)
 	err := cmd.Execute()
 	return out.String(), errOut.String(), err
+}
+
+// sleepRecorder returns an Env.Sleep that records durations instead of waiting.
+func sleepRecorder(into *[]time.Duration) func(context.Context, time.Duration) {
+	return func(_ context.Context, d time.Duration) { *into = append(*into, d) }
+}
+
+// withRemaining makes every response report the given RateLimit-Remaining.
+func withRemaining(t *testing.T, env *Env, remaining string) *Env {
+	t.Helper()
+	inner := env.NewClient
+	env.NewClient = func(token string) *hetzner.Client {
+		c := inner(token)
+		c.HTTP = &http.Client{Transport: headerOverride{remaining: remaining}}
+		return c
+	}
+	return env
+}
+
+type headerOverride struct{ remaining string }
+
+func (h headerOverride) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil {
+		resp.Header.Set("RateLimit-Limit", "3600")
+		resp.Header.Set("RateLimit-Remaining", h.remaining)
+	}
+	return resp, err
 }

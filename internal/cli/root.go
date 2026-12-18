@@ -2,9 +2,11 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,7 +27,7 @@ type Env struct {
 	In        io.Reader
 	Now       func() time.Time
 	NewClient func(token string) *hetzner.Client
-	Sleep     func(time.Duration)
+	Sleep     func(context.Context, time.Duration)
 }
 
 func (e *Env) registry() creds.Registry {
@@ -42,14 +44,26 @@ func Execute() int {
 		Out: os.Stdout, Err: os.Stderr, In: os.Stdin,
 		Now:       time.Now,
 		NewClient: hetzner.New,
-		Sleep:     time.Sleep,
+		Sleep:     sleepCtx,
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	cmd := newRootCmd(env)
-	if err := cmd.Execute(); err != nil {
+	if err := cmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
 	return 0
+}
+
+// sleepCtx waits for d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
 }
 
 const rootLong = `hcloud-metrics reads metrics from your Hetzner Cloud projects. It only reads:
