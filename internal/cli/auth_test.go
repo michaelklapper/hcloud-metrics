@@ -156,3 +156,11 @@ func TestTokenPastedAsProjectIsNotEchoed(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthSetWithoutTerminalSaysWhereToRunIt(t *testing.T) {
+	env := testEnv(t, okAPI)
+	_, _, err := run(t, env, "", "auth", "set", "myapp-staging")
+	if err == nil || !strings.Contains(err.Error(), "in a terminal window") {
+		t.Fatalf("err = %v", err)
+	}
+}

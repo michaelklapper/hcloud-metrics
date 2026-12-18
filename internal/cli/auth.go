@@ -90,7 +90,7 @@ func readToken(env *Env, project string) (string, error) {
 	} else {
 		line, err := bufio.NewReader(env.In).ReadString('\n')
 		if err != nil && line == "" {
-			return "", fmt.Errorf("read token from stdin: empty input")
+			return "", fmt.Errorf("no token on stdin; run this command yourself in a terminal window (not through Claude Code's ! prefix) so it can prompt for the token")
 		}
 		token = line
 	}

@@ -53,22 +53,30 @@ Compare load before and after each rotation. For a closer look at one day,
 use `--since 2d --by hour`.
 
 **During a deploy or server rotation:**
-- The owner can watch in their own terminal: `! hcloud-metrics watch <project>`.
-  It redraws until Ctrl-C, so do not start it without `--ticks`.
-- Claude can watch in bounded slices:
-  `hcloud-metrics watch <project> --ticks 8 --interval 15s` (about 2 minutes).
-  Repeat between deploy steps.
-- Read the EVENTS in order. A healthy myapp rotation looks like this:
-  1. A new server appears with `app=myapp-pending`.
+- The owner can watch in a separate terminal window:
+  `hcloud-metrics watch <project>`. It redraws until Ctrl-C. Do not suggest
+  the `!` prefix for it, and never start it yourself without `--ticks`.
+- Claude watches in bounded slices of about 90 seconds:
+  `hcloud-metrics watch <project> --ticks 6 --interval 15s`. Give the Bash
+  call a timeout of 180000 ms. Repeat the call between deploy steps.
+- Read the EVENTS in order. A healthy myapp rotation (myapp repo,
+  the deploy rotation script) looks like this:
+  1. A new server `myapp-<env>-<YYYYMMDD-HHMMSS>` appears with
+     `app=myapp-pending`.
   2. The volume moves to it.
   3. The floating IP moves to it.
   4. Its label becomes `app=myapp`.
-  5. The old server is deleted.
-  
-  If the floating IP or the volume stays on the old server, or the old server
-  is gone while the new one is not `running`, say so at once.
+  5. The old server is relabeled `app=myapp-retired`.
+  6. The old server is deleted.
+
+  If the floating IP or the volume stays on the old server, if two servers
+  carry `app=myapp`, or if the old server is gone while the new one is
+  not `running`, say so at once.
 - After the rotation, run `hcloud-metrics sync <project>` so the old server's
   metrics are kept.
+- In `history`, a rotation shows as one server `created` and the old one
+  `deleted between <time> and <time>`. The window is that wide because sync
+  only notices a deletion on its next run.
 
 ## Reading the numbers
 
@@ -98,8 +106,13 @@ use `--since 2d --by hour`.
   part of a metrics check. Infrastructure changes go through the infra repo's
   own process.
 - **Never ask for, print or paste an API token.** To add a project, ask the
-  owner to run `! hcloud-metrics auth set <project>` themselves, with a
-  read-only token from the Hetzner Console (project → Security → API tokens).
+  owner to run `hcloud-metrics auth set <project>` themselves, in a separate
+  terminal window, with a read-only token from the Hetzner Console
+  (project → Security → API tokens).
+  - The `!` prefix in Claude Code has no terminal to prompt in, so it
+    cannot work.
+  - Never suggest piping the token in through `!` or any command Claude
+    runs: the token would land in the transcript.
 - Exit code 1 means at least one project failed. Read stderr: it names the
   project and the fix.
 - A rate-limit message means wait. Do not loop on retries.

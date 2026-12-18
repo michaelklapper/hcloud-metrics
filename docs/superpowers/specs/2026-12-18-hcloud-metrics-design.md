@@ -106,7 +106,7 @@ and storage boxes. Raw 60 s samples kept 400 days (`sync --keep`), then pruned.
 `make install` so it works from the myapp and shop repos. Tells Claude:
 which command for an ops check, a 30-day review, a rotation; run `sync` before
 `history`; how to read flags; CPU is normalized; no RAM metric; never print or
-ask for tokens in chat (the owner runs `auth set` with `!`); read only.
+ask for tokens in chat (the owner runs `auth set` in a separate terminal window — Claude Code's `!` prefix has no terminal to prompt in); read only.
 
 ## Left to the builder
 
