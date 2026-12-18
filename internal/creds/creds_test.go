@@ -108,3 +108,17 @@ func TestValidProjectNameDoesNotEchoTokens(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestHomeLeavesExistingDirPermissions(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Home(dir); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(dir)
+	if fi.Mode().Perm() != 0o755 {
+		t.Fatalf("existing dir changed to %v", fi.Mode().Perm())
+	}
+}

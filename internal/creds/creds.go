@@ -70,7 +70,8 @@ func DeleteToken(project string) error {
 }
 
 // Home resolves the data directory: flag, then $HCLOUD_METRICS_HOME, then
-// <UserConfigDir>/hcloud-metrics. It is created with mode 0700.
+// <UserConfigDir>/hcloud-metrics. A missing directory is created with mode
+// 0700; an existing one is left as it is.
 func Home(flag string) (string, error) {
 	dir := flag
 	if dir == "" {
@@ -83,10 +84,16 @@ func Home(flag string) (string, error) {
 		}
 		dir = filepath.Join(ucd, "hcloud-metrics")
 	}
+	if fi, err := os.Stat(dir); err == nil {
+		if !fi.IsDir() {
+			return "", fmt.Errorf("home %s is not a directory", dir)
+		}
+		return dir, nil // an existing directory keeps its permissions
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create home %s: %w", dir, err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { // MkdirAll is subject to umask
 		return "", fmt.Errorf("chmod home %s: %w", dir, err)
 	}
 	return dir, nil
