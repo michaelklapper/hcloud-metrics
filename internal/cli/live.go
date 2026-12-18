@@ -10,6 +10,7 @@ import (
 
 	"github.com/michaelklapper/hcloud-metrics/internal/analyze"
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/selector"
 )
 
 // liveStep is the finest metrics resolution asked for in status and watch.
@@ -41,6 +42,7 @@ type serverStatus struct {
 	Status          string            `json:"status"`
 	Labels          map[string]string `json:"labels"`
 	Cores           int               `json:"cores"`
+	FloatingIPs     []string          `json:"floating_ips"` // floating IPs pointing here: the server receiving the traffic
 	MetricsMissing  bool              `json:"metrics_missing,omitempty"`
 	CPU             statsJSON         `json:"cpu"`         // percent of all vCPUs, 0–100
 	CPUHetzner      statsJSON         `json:"cpu_hetzner"` // as the Hetzner console shows it, 0–100×cores
@@ -87,20 +89,28 @@ type projectStatus struct {
 	Flags        []analyze.Flag    `json:"flags"`
 	Warnings     []string          `json:"warnings,omitempty"`
 	Rate         hetzner.RateLimit `json:"-"`
+	AllServers   []hetzner.Server  `json:"-"` // also those the selector hides, for watch events
 }
 
-// collectLive reads the project's current state, with metrics over the last window.
-func collectLive(ctx context.Context, c *hetzner.Client, project string, now time.Time, window time.Duration) (projectStatus, error) {
+// collectLive reads the project's current state, with metrics over the last
+// window for the servers sel matches.
+func collectLive(ctx context.Context, c *hetzner.Client, project string, now time.Time, window time.Duration, sel selector.Selector) (projectStatus, error) {
 	ps := projectStatus{Name: project, Servers: []serverStatus{}, Volumes: []volumeStatus{}, FloatingIPs: []fipStatus{}, StorageBoxes: []boxStatus{}, Flags: []analyze.Flag{}}
 	servers, err := c.Servers(ctx)
 	if err != nil {
 		return ps, err
 	}
 	slices.SortFunc(servers, func(a, b hetzner.Server) int { return strings.Compare(a.Name, b.Name) })
+	ps.AllServers = servers
 	names := map[int64]string{}
 	for _, s := range servers {
 		names[s.ID] = s.Name
-		ss := serverStatus{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.Cores,
+	}
+	for _, s := range servers {
+		if !sel.Matches(s.Labels) {
+			continue
+		}
+		ss := serverStatus{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.Cores, FloatingIPs: []string{},
 			TrafficOut: s.OutgoingTraffic, TrafficIn: s.IngoingTraffic, TrafficIncluded: s.IncludedTraffic}
 		series, err := c.Metrics(ctx, s.ID, now.Add(-window), now, liveStepFor(window))
 		switch {
@@ -156,6 +166,11 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 	}
 	for _, f := range fips {
 		ps.FloatingIPs = append(ps.FloatingIPs, fipStatus{ID: f.ID, Name: f.Name, IP: f.IP, ServerID: f.ServerID, Server: serverName(f.ServerID)})
+		for i := range ps.Servers {
+			if f.ServerID != nil && *f.ServerID == ps.Servers[i].ID {
+				ps.Servers[i].FloatingIPs = append(ps.Servers[i].FloatingIPs, f.IP)
+			}
+		}
 	}
 	boxes, err := c.StorageBoxes(ctx)
 	switch {
@@ -180,10 +195,14 @@ func collectLive(ctx context.Context, c *hetzner.Client, project string, now tim
 
 // serverTable is the per-server table shared by status and watch.
 func serverTable(projects []projectStatus) Table {
-	t := Table{Columns: []string{"project", "server", "status", "vcpus", "cpu_avg", "cpu_max", "disk_r", "disk_w", "iops_r/w", "net_in", "net_out", "traffic"}}
+	t := Table{Columns: []string{"project", "server", "status", "active", "vcpus", "cpu_avg", "cpu_max", "disk_r", "disk_w", "iops_r/w", "net_in", "net_out", "traffic"}}
 	for _, p := range projects {
 		for _, s := range p.Servers {
-			row := []string{p.Name, s.Name, s.Status, strconv.Itoa(s.Cores)}
+			active := "-"
+			if len(s.FloatingIPs) > 0 {
+				active = strings.Join(s.FloatingIPs, ",")
+			}
+			row := []string{p.Name, s.Name, s.Status, active, strconv.Itoa(s.Cores)}
 			if s.MetricsMissing {
 				row = append(row, "-", "-", "-", "-", "-", "-", "-")
 			} else {

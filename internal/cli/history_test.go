@@ -234,3 +234,120 @@ func TestHistoryTimesUTCInJSONAndZoneInTable(t *testing.T) {
 		t.Fatalf("table does not name the zone:\n%s", out)
 	}
 }
+
+func TestHistorySelectorFollowsRotation(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		a := func(app string) hetzner.Server {
+			return hetzner.Server{ID: 1, Name: "myapp-staging-20261201-1000", Cores: 2, Labels: map[string]string{"app": app}}
+		}
+		b := func(app string) hetzner.Server {
+			return hetzner.Server{ID: 2, Name: "myapp-staging-20261214-1000", Cores: 2, Labels: map[string]string{"app": app}}
+		}
+		mon := hetzner.Server{ID: 3, Name: "monitor", Cores: 1, Labels: map[string]string{"app": "monitoring"}}
+		st.UpsertServers("myapp-staging", []hetzner.Server{a("myapp"), mon}, dec(12))
+		st.UpsertServers("myapp-staging", []hetzner.Server{a("myapp-retired"), b("myapp-pending"), mon}, dec(14))
+		st.UpsertServers("myapp-staging", []hetzner.Server{b("myapp"), mon}, dec(15))
+		st.MarkDeleted("myapp-staging", []int64{2, 3}, dec(15))
+		for id := int64(1); id <= 3; id++ {
+			st.InsertSeries("myapp-staging", id, hetzner.Series{"cpu": hourly(dec(14), 50)})
+		}
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging", "-l", "app=myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "myapp-staging-20261201-1000") || !strings.Contains(out, "myapp-staging-20261214-1000") || regexpLine(out, "monitor (3)", "%") {
+		t.Fatalf("-l app=myapp must follow the role across the rotation:\n%s", out)
+	}
+}
+
+func TestHistoryResizeNormalizesPerPeriod(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		st.UpsertServers("myapp-staging", []hetzner.Server{{ID: 1, Name: "web", Cores: 2, Type: "cx22"}}, dec(12))
+		st.UpsertServers("myapp-staging", []hetzner.Server{{ID: 1, Name: "web", Cores: 4, Type: "cx32"}}, dec(14))
+		st.InsertSeries("myapp-staging", 1, hetzner.Series{"cpu": hourly(dec(12), 100)})
+		st.InsertSeries("myapp-staging", 1, hetzner.Series{"cpu": hourly(dec(15), 100)})
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Rows []struct {
+			Bucket string `json:"bucket"`
+			VCPUs  int    `json:"vcpus"`
+			CPU    struct {
+				Avg float64 `json:"avg"`
+			} `json:"cpu"`
+		} `json:"rows"`
+		Events []struct{ Text string } `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rows) != 2 || got.Rows[0].CPU.Avg != 50 || got.Rows[0].VCPUs != 2 || got.Rows[1].CPU.Avg != 25 || got.Rows[1].VCPUs != 4 {
+		t.Fatalf("rows = %+v, want 50%% on 2 vCPUs then 25%% on 4", got.Rows)
+	}
+	found := false
+	for _, e := range got.Events {
+		found = found || strings.Contains(e.Text, "web (1) resized from cx22 (2 vCPU) to cx32 (4 vCPU)")
+	}
+	if !found {
+		t.Fatalf("no resize event: %+v", got.Events)
+	}
+}
+
+func TestHistoryActiveServerAndFloatingIPMove(t *testing.T) {
+	env := testEnv(t, noAPI(t))
+	register(t, env, "myapp-staging", "t")
+	seed(t, env, func(st *store.Store) {
+		st.UpsertServers("myapp-staging", []hetzner.Server{{ID: 1, Name: "old", Cores: 1}, {ID: 2, Name: "new", Cores: 1}}, dec(12))
+		for d := 12; d <= 15; d++ {
+			for id := int64(1); id <= 2; id++ {
+				st.InsertSeries("myapp-staging", id, hetzner.Series{"cpu": hourly(dec(d), 10)})
+			}
+			target := 1.0
+			if d >= 14 {
+				target = 2
+			}
+			st.InsertSnapshot("myapp-staging", "floating_ip", "203.0.113.5", "server_id", dec(d), target)
+		}
+	})
+	out, _, err := run(t, env, "", "history", "myapp-staging", "-o", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Rows []struct {
+			Bucket string `json:"bucket"`
+			Server string `json:"server"`
+			Active string `json:"active"`
+		} `json:"rows"`
+		Events []struct{ Text string } `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	active := map[string]string{}
+	for _, r := range got.Rows {
+		active[r.Bucket+" "+r.Server] = r.Active
+	}
+	if active["2026-12-12 old"] != "yes" || active["2026-12-12 new"] != "no" || active["2026-12-15 new"] != "yes" || active["2026-12-15 old"] != "no" {
+		t.Fatalf("active = %v", active)
+	}
+	moved := false
+	for _, e := range got.Events {
+		moved = moved || strings.Contains(e.Text, "floating IP 203.0.113.5 moved from old (1) to new (2)")
+	}
+	if !moved {
+		t.Fatalf("no floating IP event: %+v", got.Events)
+	}
+	out, _, _ = run(t, env, "", "history", "myapp-staging")
+	if !strings.Contains(out, "ACTIVE") {
+		t.Fatalf("table lacks ACTIVE:\n%s", out)
+	}
+}

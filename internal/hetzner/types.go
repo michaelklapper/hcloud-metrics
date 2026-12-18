@@ -8,6 +8,7 @@ type Server struct {
 	Name, Status                                     string
 	Labels                                           map[string]string
 	Cores                                            int
+	Type                                             string // server type name, e.g. cx22
 	IncludedTraffic, IngoingTraffic, OutgoingTraffic int64
 	Created                                          time.Time
 }
@@ -56,13 +57,14 @@ type serverJSON struct {
 	IngoingTraffic  int64             `json:"ingoing_traffic"`
 	OutgoingTraffic int64             `json:"outgoing_traffic"`
 	ServerType      struct {
-		Cores int `json:"cores"`
+		Name  string `json:"name"`
+		Cores int    `json:"cores"`
 	} `json:"server_type"`
 }
 
 func (s serverJSON) toServer() Server {
 	return Server{
-		ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.ServerType.Cores,
+		ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels, Cores: s.ServerType.Cores, Type: s.ServerType.Name,
 		IncludedTraffic: s.IncludedTraffic, IngoingTraffic: s.IngoingTraffic, OutgoingTraffic: s.OutgoingTraffic,
 		Created: s.Created,
 	}

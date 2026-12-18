@@ -266,3 +266,32 @@ func TestStatusExplainsCPUScale(t *testing.T) {
 		t.Fatalf("cpu = %v, cpu_hetzner = %v; want 90 and 180", s.CPU.Avg, s.CPUHetzner.Avg)
 	}
 }
+
+const rotating = `[{"id":7,"name":"myapp-staging-1","status":"running","server_type":{"cores":2},"labels":{"app":"myapp"}},
+  {"id":8,"name":"myapp-staging-20261218-1200","status":"running","server_type":{"cores":2},"labels":{"app":"myapp-pending"}}]`
+
+func TestStatusSelectorAndActiveServer(t *testing.T) {
+	calls := map[string]int{}
+	api := projectAPI{servers: rotating, fips: `[{"id":1,"name":"main","ip":"203.0.113.5","server":7}]`}.handler(t)
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		calls[r.URL.Path]++
+		api(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "status", "-l", "app=myapp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "myapp-staging-20261218-1200") || !strings.Contains(out, "myapp-staging-1") {
+		t.Fatalf("selector not applied:\n%s", out)
+	}
+	if calls["/servers/8/metrics"] != 0 {
+		t.Errorf("metrics fetched for a server the selector excludes")
+	}
+	if !strings.Contains(out, "ACTIVE") || !regexpLine(out, "myapp-staging-1  ", "203.0.113.5") {
+		t.Fatalf("active server not marked:\n%s", out)
+	}
+	if _, _, err := run(t, env, "", "status", "-l", "app=="); err == nil || !strings.Contains(err.Error(), "--selector") {
+		t.Fatalf("bad selector: err = %v", err)
+	}
+}

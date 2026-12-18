@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
@@ -30,11 +31,42 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init %s: %w", path, err)
 	}
 	return &Store{db: db}, nil
+}
+
+// schemaVersion is the user_version a current database carries.
+const schemaVersion = 2
+
+// migrate creates missing tables and upgrades older databases in place.
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v == 1 {
+		// version 1 had no labels_seen column and no server_specs table
+		if _, err := db.Exec(`ALTER TABLE servers ADD COLUMN labels_seen TEXT NOT NULL DEFAULT '{}'`); err != nil {
+			return err
+		}
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	if v == 1 {
+		if _, err := db.Exec(`
+			UPDATE servers SET labels_seen = (
+				SELECT COALESCE(json_group_object(key, json_array(value)), '{}') FROM json_each(servers.labels));
+			INSERT OR IGNORE INTO server_specs (project, server_id, since, cores)
+				SELECT project, id, first_seen, cores FROM servers;`); err != nil {
+			return fmt.Errorf("migrate to version 2: %w", err)
+		}
+	}
+	_, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion))
+	return err
 }
 
 // Close closes the database.
@@ -44,10 +76,31 @@ func (s *Store) Close() error { return s.db.Close() }
 type ServerRow struct {
 	ID                  int64
 	Name                string
-	Labels              map[string]string
-	Cores               int
+	Labels              map[string]string   // as last seen
+	LabelsSeen          map[string][]string // every value each label had, oldest first
+	Cores               int                 // as last seen
+	Specs               []Spec              // server type history, oldest first
 	FirstSeen, LastSeen time.Time
 	DeletedAt           *time.Time
+}
+
+// Spec is the server type a server had from Since on.
+type Spec struct {
+	Since time.Time
+	Cores int
+	Type  string
+}
+
+// CoresAt is the vCPU count the server had at t (the oldest known count for
+// times before the first record).
+func (r ServerRow) CoresAt(t time.Time) int {
+	cores := r.Cores
+	for i, sp := range r.Specs {
+		if i == 0 || !sp.Since.After(t) {
+			cores = sp.Cores
+		}
+	}
+	return max(cores, 1)
 }
 
 // SnapshotRow is one point-in-time value (traffic counter, storage usage).
@@ -66,10 +119,10 @@ func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt t
 	}
 	defer tx.Rollback()
 	stmt, err := tx.Prepare(`
-		INSERT INTO servers (project, id, name, labels, cores, first_seen, last_seen)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO servers (project, id, name, labels, labels_seen, cores, first_seen, last_seen)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (project, id) DO UPDATE SET
-			name = excluded.name, labels = excluded.labels, cores = excluded.cores,
+			name = excluded.name, labels = excluded.labels, labels_seen = excluded.labels_seen, cores = excluded.cores,
 			first_seen = MIN(first_seen, excluded.first_seen),
 			last_seen  = MAX(last_seen, excluded.last_seen),
 			deleted_at = NULL`)
@@ -85,11 +138,62 @@ func (s *Store) UpsertServers(project string, servers []hetzner.Server, seenAt t
 		if !sv.Created.IsZero() && sv.Created.Before(seenAt) {
 			first = sv.Created.Unix()
 		}
-		if _, err := stmt.Exec(project, sv.ID, sv.Name, string(labels), cores, first, ts); err != nil {
+		seen, err := mergeSeen(tx, project, sv.ID, sv.Labels)
+		if err != nil {
+			return err
+		}
+		if _, err := stmt.Exec(project, sv.ID, sv.Name, string(labels), seen, cores, first, ts); err != nil {
 			return fmt.Errorf("upsert server %d: %w", sv.ID, err)
+		}
+		if err := recordSpec(tx, project, sv.ID, first, ts, cores, sv.Type); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// mergeSeen adds the current label values to what the server carried before.
+func mergeSeen(tx *sql.Tx, project string, id int64, labels map[string]string) (string, error) {
+	var raw string
+	err := tx.QueryRow(`SELECT labels_seen FROM servers WHERE project = ? AND id = ?`, project, id).Scan(&raw)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	seen := map[string][]string{}
+	_ = json.Unmarshal([]byte(raw), &seen)
+	for k, v := range labels {
+		if !slices.Contains(seen[k], v) {
+			seen[k] = append(seen[k], v)
+		}
+	}
+	b, _ := json.Marshal(seen)
+	return string(b), nil
+}
+
+// recordSpec adds a server_specs row when the server is new (since its
+// creation) or its type changed (since now: a resize happens while the server
+// is off, between two syncs).
+func recordSpec(tx *sql.Tx, project string, id, created, now int64, cores int, typ string) error {
+	var lastCores int
+	var lastType string
+	err := tx.QueryRow(`SELECT cores, server_type FROM server_specs WHERE project = ? AND server_id = ? ORDER BY since DESC LIMIT 1`,
+		project, id).Scan(&lastCores, &lastType)
+	since := now
+	switch {
+	case err == sql.ErrNoRows:
+		since = created
+	case err != nil:
+		return err
+	case lastCores == cores && (lastType == typ || typ == ""):
+		return nil
+	case lastCores == cores && lastType == "":
+		// a version 1 row without the type name: fill it in, not a resize
+		_, err := tx.Exec(`UPDATE server_specs SET server_type = ? WHERE project = ? AND server_id = ? AND server_type = ''`, typ, project, id)
+		return err
+	}
+	_, err = tx.Exec(`INSERT OR REPLACE INTO server_specs (project, server_id, since, cores, server_type) VALUES (?, ?, ?, ?, ?)`,
+		project, id, since, cores, typ)
+	return err
 }
 
 // MarkDeleted stamps deleted_at on the project's servers that are not in
@@ -174,7 +278,7 @@ func (s *Store) Snapshots(project, kind string, from, to time.Time) ([]SnapshotR
 // Servers returns the project's servers that existed at any point in [from, to].
 func (s *Store) Servers(project string, from, to time.Time) ([]ServerRow, error) {
 	rows, err := s.db.Query(`
-		SELECT id, name, labels, cores, first_seen, last_seen, deleted_at FROM servers
+		SELECT id, name, labels, labels_seen, cores, first_seen, last_seen, deleted_at FROM servers
 		WHERE project = ? AND first_seen <= ? AND (deleted_at IS NULL OR deleted_at >= ?)
 		ORDER BY first_seen, id`, project, to.Unix(), from.Unix())
 	if err != nil {
@@ -184,19 +288,48 @@ func (s *Store) Servers(project string, from, to time.Time) ([]ServerRow, error)
 	var out []ServerRow
 	for rows.Next() {
 		var r ServerRow
-		var labels string
+		var labels, seen string
 		var first, last int64
 		var del sql.NullInt64
-		if err := rows.Scan(&r.ID, &r.Name, &labels, &r.Cores, &first, &last, &del); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &labels, &seen, &r.Cores, &first, &last, &del); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal([]byte(labels), &r.Labels)
+		_ = json.Unmarshal([]byte(seen), &r.LabelsSeen)
 		r.FirstSeen, r.LastSeen = time.Unix(first, 0).UTC(), time.Unix(last, 0).UTC()
 		if del.Valid {
 			d := time.Unix(del.Int64, 0).UTC()
 			r.DeletedAt = &d
 		}
 		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range out {
+		if out[i].Specs, err = s.specs(project, out[i].ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) specs(project string, id int64) ([]Spec, error) {
+	rows, err := s.db.Query(`SELECT since, cores, server_type FROM server_specs WHERE project = ? AND server_id = ? ORDER BY since`, project, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Spec
+	for rows.Next() {
+		var sp Spec
+		var since int64
+		if err := rows.Scan(&since, &sp.Cores, &sp.Type); err != nil {
+			return nil, err
+		}
+		sp.Since = time.Unix(since, 0).UTC()
+		out = append(out, sp)
 	}
 	return out, rows.Err()
 }

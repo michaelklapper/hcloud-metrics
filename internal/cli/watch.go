@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/selector"
 	"github.com/michaelklapper/hcloud-metrics/internal/watch"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -28,6 +29,7 @@ const (
 func newWatchCmd(env *Env) *cobra.Command {
 	var interval time.Duration
 	var ticks int
+	var selFlag string
 	cmd := &cobra.Command{
 		Use:   "watch <project>",
 		Short: "Live view for deploys and server rotations (refreshes until Ctrl-C)",
@@ -41,7 +43,9 @@ func newWatchCmd(env *Env) *cobra.Command {
     servers being deleted, the floating IP and volume moving
 
 Servers are followed by what the project contains, not by ID, so the new
-server of a rotation shows up on its own.
+server of a rotation shows up on its own. -l limits the table to matching
+servers (e.g. app=myapp: whichever server holds the role right now); the
+event log still covers every server, so the whole rotation stays visible.
 
 Each refresh costs about 4 + (number of servers) API requests. Hetzner
 allows a fixed number per hour (typically 3600). When fewer than 300 are
@@ -55,6 +59,7 @@ clearing): the project state, the events new in that refresh, and the rate
 limit. Handy for scripts and for Claude Code.`,
 		Example: `  hcloud-metrics watch myapp-staging
   hcloud-metrics watch myapp-production --interval 30s
+  hcloud-metrics watch myapp-staging -l app=myapp
   hcloud-metrics watch myapp-staging --ticks 6 -o json`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeProjects(env),
@@ -65,6 +70,10 @@ limit. Handy for scripts and for Claude Code.`,
 			if interval < watchMinPeriod {
 				return fmt.Errorf("--interval must be at least %s", watchMinPeriod)
 			}
+			sel, err := parseSelector(selFlag)
+			if err != nil {
+				return err
+			}
 			projects, err := projectsOrAll(args, env.registry())
 			if err != nil {
 				return err
@@ -74,15 +83,16 @@ limit. Handy for scripts and for Claude Code.`,
 			if err != nil {
 				return err
 			}
-			return runWatch(cmd.Context(), env, c, project, interval, ticks)
+			return runWatch(cmd.Context(), env, c, project, interval, ticks, sel)
 		},
 	}
+	addSelectorFlag(cmd, &selFlag)
 	cmd.Flags().DurationVar(&interval, "interval", 15*time.Second, "time between refreshes (at least 5s)")
 	cmd.Flags().IntVar(&ticks, "ticks", 0, "stop after this many refreshes (0 = until Ctrl-C)")
 	return cmd
 }
 
-func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, interval time.Duration, ticks int) error {
+func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, interval time.Duration, ticks int, sel selector.Selector) error {
 	jsonOut := strings.ToLower(env.Format) == "json"
 	clear := !jsonOut && isTerminal(env.Out)
 	var prev *watch.State
@@ -94,7 +104,7 @@ func runWatch(ctx context.Context, env *Env, c *hetzner.Client, project string, 
 		}
 		now := env.Now().UTC()
 		tctx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		ps, err := collectLive(tctx, c, project, now, watchWindow)
+		ps, err := collectLive(tctx, c, project, now, watchWindow, sel)
 		cancel()
 		if ctx.Err() != nil {
 			return nil // Ctrl-C during a refresh
@@ -162,7 +172,7 @@ type watchTick struct {
 
 func stateOf(ps projectStatus) watch.State {
 	st := watch.State{Servers: map[int64]hetzner.Server{}, Volumes: map[int64]hetzner.Volume{}, FloatingIPs: map[int64]hetzner.FloatingIP{}}
-	for _, s := range ps.Servers {
+	for _, s := range ps.AllServers { // events cover every server, whatever -l shows
 		st.Servers[s.ID] = hetzner.Server{ID: s.ID, Name: s.Name, Status: s.Status, Labels: s.Labels}
 	}
 	for _, v := range ps.Volumes {

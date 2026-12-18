@@ -42,12 +42,15 @@ func Compute(samples []hetzner.Sample) Stats {
 // NormalizeCPU converts Hetzner's per-vCPU percent (100 = one core) to percent
 // of the whole server. It returns a new slice.
 func NormalizeCPU(samples []hetzner.Sample, cores int) []hetzner.Sample {
-	if cores <= 0 {
-		cores = 1
-	}
+	return NormalizeCPUWith(samples, func(time.Time) int { return cores })
+}
+
+// NormalizeCPUWith is NormalizeCPU with the vCPU count the server had at each
+// sample's time, so history stays right across a resize.
+func NormalizeCPUWith(samples []hetzner.Sample, coresAt func(time.Time) int) []hetzner.Sample {
 	out := make([]hetzner.Sample, len(samples))
 	for i, s := range samples {
-		out[i] = hetzner.Sample{TS: s.TS, Value: s.Value / float64(cores)}
+		out[i] = hetzner.Sample{TS: s.TS, Value: s.Value / float64(max(coresAt(s.TS), 1))}
 	}
 	return out
 }

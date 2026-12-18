@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/analyze"
+	"github.com/michaelklapper/hcloud-metrics/internal/selector"
 	"github.com/michaelklapper/hcloud-metrics/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -25,12 +27,15 @@ var historySeries = []struct{ key, json, group string }{
 }
 
 type historyRow struct {
-	Bucket   string               `json:"bucket"`
-	Start    time.Time            `json:"start"`
-	Server   string               `json:"server"`
-	ServerID int64                `json:"server_id"`
-	CPU      *statsJSON           `json:"cpu,omitempty"`
-	Series   map[string]statsJSON `json:"series,omitempty"`
+	Bucket     string    `json:"bucket"`
+	Start      time.Time `json:"start"`
+	Server     string    `json:"server"`
+	ServerID   int64     `json:"server_id"`
+	Active     string    `json:"active,omitempty"` // yes, part or no: a floating IP pointed here; omitted if not recorded
+	VCPUs      int       `json:"vcpus"`            // at the end of the bucket
+	vcpusStart int
+	CPU        *statsJSON           `json:"cpu,omitempty"`
+	Series     map[string]statsJSON `json:"series,omitempty"`
 }
 
 type historyEvent struct {
@@ -55,10 +60,11 @@ type historyReport struct {
 	Events       []historyEvent `json:"events"`
 	Flags        []analyze.Flag `json:"flags"`
 	StorageBoxes []boxTrend     `json:"storage_boxes"`
+	hasActive    bool
 }
 
 func newHistoryCmd(env *Env) *cobra.Command {
-	var since, by, server, series string
+	var since, by, server, series, selFlag string
 	cmd := &cobra.Command{
 		Use:   "history <project>",
 		Short: "Summarize stored metrics per day or hour, across server rotations",
@@ -68,8 +74,13 @@ and periods older than Hetzner's 30 days. Run "sync <project>" first for
 up-to-date numbers.
 
 Each row is one server in one day/hour:
-  CPU            avg / p95 / max, percent of the whole server (all vCPUs;
-                 the Hetzner console shows it multiplied by the vCPUs)
+  ACTIVE         whether a floating IP pointed at the server (yes, part of the
+                 bucket, - = no, ? = not recorded); in myapp that is the
+                 server receiving the traffic. Shown once sync has recorded
+                 floating IPs.
+  VCPUS          the server's vCPUs (2→4 when it was resized in that bucket)
+  CPU            avg / p95 / max, percent of the whole server (all vCPUs at
+                 the time; the Hetzner console shows it multiplied by them)
   DISK_R/W       p95 of disk read/write throughput
   IOPS_R/W       p95 of read/write operations per second
   NET_IN/OUT     p95 of public network throughput
@@ -78,9 +89,16 @@ Days and hours are in your Mac's time zone, named in the header (e.g. CET).
 In -o json every timestamp is UTC ("…Z"); "bucket" is the local day/hour label
 and "time_zone" names the zone.
 
-EVENTS shows when servers were created (Hetzner's creation time) and the
-window in which they were deleted (between the last sync that saw them and
-the next one) — that is where a rotation happened. STORAGE shows how storage box usage moved.
+-l app=myapp selects servers by label. History matches every label value a
+server carried while sync saw it, so app=myapp also finds the old server
+that was relabelled myapp-retired before the rotation deleted it, and the
+new one that started as myapp-pending: the role is followed across
+rotations even though the server names carry timestamps.
+
+EVENTS shows when servers were created (Hetzner's creation time), the window
+in which they were deleted (between the last sync that saw them and the next
+one), floating IPs moving between servers, and resizes — that is where a
+rotation happened. STORAGE shows how storage box usage moved.
 
 FLAGS:
   cpu      a bucket's CPU p95 ≥ 80 %
@@ -90,7 +108,8 @@ FLAGS:
 Hetzner has no RAM metric.`,
 		Example: `  hcloud-metrics history myapp-staging
   hcloud-metrics history myapp-production --since 7d --by hour
-  hcloud-metrics history myapp-staging --server myapp-staging-1 --series cpu
+  hcloud-metrics history myapp-staging -l app=myapp --series cpu
+  hcloud-metrics history myapp-staging --by hour --since 2d -l app=myapp
   hcloud-metrics history myapp-staging -o json`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeProjects(env),
@@ -107,6 +126,10 @@ Hetzner has no RAM metric.`,
 				size = time.Hour
 			default:
 				return fmt.Errorf("--by must be day or hour, not %q", by)
+			}
+			sel, err := parseSelector(selFlag)
+			if err != nil {
+				return err
 			}
 			groups := map[string]bool{}
 			for _, g := range strings.Split(series, ",") {
@@ -127,7 +150,7 @@ Hetzner has no RAM metric.`,
 			defer st.Close()
 
 			to := env.Now().UTC()
-			rep, err := buildHistory(st, projects[0], to.Add(-span), to, size, by, server, groups)
+			rep, err := buildHistory(st, projects[0], to.Add(-span), to, size, by, server, sel, groups)
 			if err != nil {
 				return err
 			}
@@ -141,12 +164,13 @@ Hetzner has no RAM metric.`,
 	}
 	cmd.Flags().StringVar(&since, "since", "30d", "how far back, e.g. 30d, 7d, 12h")
 	cmd.Flags().StringVar(&by, "by", "day", "bucket size: day or hour")
-	cmd.Flags().StringVar(&server, "server", "", "only servers with this name (matches every server that carried it)")
+	addSelectorFlag(cmd, &selFlag)
+	cmd.Flags().StringVar(&server, "server", "", "only servers with this exact name (rotated servers get new names: prefer -l)")
 	cmd.Flags().StringVar(&series, "series", "cpu,disk,network", "which metric groups to show")
 	return cmd
 }
 
-func buildHistory(st *store.Store, project string, from, to time.Time, size time.Duration, by, serverName string, groups map[string]bool) (historyReport, error) {
+func buildHistory(st *store.Store, project string, from, to time.Time, size time.Duration, by, serverName string, sel selector.Selector, groups map[string]bool) (historyReport, error) {
 	rep := historyReport{Project: project, TimeZone: zoneLabel(to), From: from.UTC(), To: to.UTC(), By: by, Rows: []historyRow{}, Events: []historyEvent{}, Flags: []analyze.Flag{}, StorageBoxes: []boxTrend{}}
 	label := func(t time.Time) string {
 		if size >= 24*time.Hour {
@@ -154,15 +178,38 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 		}
 		return t.Format("2006-01-02 15:00")
 	}
+	bucketEnd := func(start time.Time) time.Time {
+		if size >= 24*time.Hour {
+			return start.In(time.Local).AddDate(0, 0, 1)
+		}
+		return start.Add(size)
+	}
 	servers, err := st.Servers(project, from, to)
 	if err != nil {
 		return rep, err
 	}
+	names := map[int64]string{}
 	for _, s := range servers {
-		if serverName != "" && s.Name != serverName {
+		names[s.ID] = fmt.Sprintf("%s (%d)", s.Name, s.ID)
+	}
+	fips, err := floatingIPHistory(st, project, from, to, names)
+	if err != nil {
+		return rep, err
+	}
+	rep.Events = append(rep.Events, fips.events...)
+	rep.hasActive = len(fips.times) > 0
+
+	for _, s := range servers {
+		if serverName != "" && s.Name != serverName || !sel.MatchesEver(s.LabelsSeen) {
 			continue
 		}
-		name := fmt.Sprintf("%s (%d)", s.Name, s.ID)
+		name := names[s.ID]
+		for i := 1; i < len(s.Specs); i++ {
+			if sp := s.Specs[i]; !sp.Since.Before(from) && !sp.Since.After(to) {
+				rep.Events = append(rep.Events, historyEvent{At: sp.Since, Text: fmt.Sprintf("%s resized from %s to %s",
+					name, specText(s.Specs[i-1]), specText(sp))})
+			}
+		}
 		if !s.FirstSeen.Before(from) {
 			rep.Events = append(rep.Events, historyEvent{At: s.FirstSeen, Text: name + " created"})
 		}
@@ -187,7 +234,7 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 			if err != nil {
 				return rep, err
 			}
-			for _, b := range analyze.BucketBy(analyze.NormalizeCPU(smp, s.Cores), size, time.Local) {
+			for _, b := range analyze.BucketBy(analyze.NormalizeCPUWith(smp, s.CoresAt), size, time.Local) {
 				js := toJSON(b.Stats)
 				row(b.Start).CPU = &js
 				if f := analyze.CPUFlag(s.Name, b.Stats); f != nil {
@@ -210,7 +257,10 @@ func buildHistory(st *store.Store, project string, from, to time.Time, size time
 			}
 			rep.Flags = append(rep.Flags, analyze.SpikeFlags(s.Name, hs.key, buckets)...)
 		}
-		for _, r := range rows {
+		for start, r := range rows {
+			end := bucketEnd(start)
+			r.vcpusStart, r.VCPUs = s.CoresAt(start), s.CoresAt(end.Add(-time.Second))
+			r.Active = fips.active(s.ID, start, end)
 			rep.Rows = append(rep.Rows, *r)
 		}
 	}
@@ -263,13 +313,26 @@ func renderHistory(w io.Writer, format string, rep historyReport) error {
 		}
 		return "-"
 	}
-	t := Table{Columns: []string{bucketColumn(rep.By), "server", "cpu_avg", "cpu_p95", "cpu_max", "disk_r_p95", "disk_w_p95", "iops_r/w_p95", "net_in_p95", "net_out_p95"}}
+	cols := []string{bucketColumn(rep.By), "server"}
+	if rep.hasActive {
+		cols = append(cols, "active")
+	}
+	cols = append(cols, "vcpus", "cpu_avg", "cpu_p95", "cpu_max", "disk_r_p95", "disk_w_p95", "iops_r/w_p95", "net_in_p95", "net_out_p95")
+	t := Table{Columns: cols}
 	for _, r := range rep.Rows {
 		cpu := []string{"-", "-", "-"}
 		if r.CPU != nil {
 			cpu = []string{pct(r.CPU.Avg), pct(r.CPU.P95), pct(r.CPU.Max)}
 		}
-		row := append([]string{r.Bucket, fmt.Sprintf("%s (%d)", r.Server, r.ServerID)}, cpu...)
+		row := []string{r.Bucket, fmt.Sprintf("%s (%d)", r.Server, r.ServerID)}
+		if rep.hasActive {
+			row = append(row, map[string]string{"yes": "yes", "part": "part", "no": "-", "": "?"}[r.Active])
+		}
+		vcpus := strconv.Itoa(r.VCPUs)
+		if r.vcpusStart != r.VCPUs {
+			vcpus = strconv.Itoa(r.vcpusStart) + "→" + vcpus
+		}
+		row = append(append(row, vcpus), cpu...)
 		row = append(row,
 			p95(r, "disk_read_bytes_per_s", humanRate), p95(r, "disk_write_bytes_per_s", humanRate),
 			p95(r, "disk_read_iops", num)+"/"+p95(r, "disk_write_iops", num),
@@ -280,7 +343,7 @@ func renderHistory(w io.Writer, format string, rep historyReport) error {
 		return Render(w, format, t, rep)
 	}
 
-	fmt.Fprintf(w, "%s history %s → %s (per %s, times in %s)\n\n", rep.Project,
+	fmt.Fprintf(w, "%s history %s → %s · per %s · times in %s\n\n", rep.Project,
 		rep.From.Local().Format("2006-01-02 15:04"), rep.To.Local().Format("2006-01-02 15:04"), rep.By, rep.TimeZone)
 	if err := Render(w, "table", t, nil); err != nil {
 		return err
@@ -312,6 +375,85 @@ func renderHistory(w io.Writer, format string, rep historyReport) error {
 	}
 	fmt.Fprintln(w, noRAMNote)
 	return nil
+}
+
+// specText describes a server type, e.g. "cx22 (2 vCPU)".
+func specText(sp store.Spec) string {
+	if sp.Type == "" {
+		return fmt.Sprintf("%d vCPU", sp.Cores)
+	}
+	return fmt.Sprintf("%s (%d vCPU)", sp.Type, sp.Cores)
+}
+
+// fipHistory is what the floating IP snapshots of a range say.
+type fipHistory struct {
+	times   []time.Time              // snapshot times, oldest first
+	targets map[int64]map[int64]bool // unix time → servers a floating IP pointed at
+	events  []historyEvent
+}
+
+// floatingIPHistory reads the floating IP snapshots sync took and turns
+// changes of target into events.
+func floatingIPHistory(st *store.Store, project string, from, to time.Time, names map[int64]string) (fipHistory, error) {
+	h := fipHistory{targets: map[int64]map[int64]bool{}}
+	snaps, err := st.Snapshots(project, "floating_ip", from, to)
+	if err != nil {
+		return h, err
+	}
+	target := func(v float64) string {
+		if v == 0 {
+			return "unassigned"
+		}
+		if n, ok := names[int64(v)]; ok {
+			return n
+		}
+		return fmt.Sprintf("server %d", int64(v))
+	}
+	type last struct {
+		value float64
+		at    time.Time
+	}
+	prev := map[string]last{}
+	for _, sn := range snaps {
+		ts := sn.TS.Unix()
+		if h.targets[ts] == nil {
+			h.targets[ts] = map[int64]bool{}
+			h.times = append(h.times, sn.TS)
+		}
+		if sn.Value != 0 {
+			h.targets[ts][int64(sn.Value)] = true
+		}
+		if p, ok := prev[sn.Resource]; ok && p.value != sn.Value {
+			h.events = append(h.events, historyEvent{At: sn.TS, Text: fmt.Sprintf("floating IP %s moved from %s to %s between %s and %s",
+				sn.Resource, target(p.value), target(sn.Value), p.at.Local().Format("2006-01-02 15:04"), sn.TS.Local().Format("2006-01-02 15:04"))})
+		}
+		prev[sn.Resource] = last{sn.Value, sn.TS}
+	}
+	return h, nil
+}
+
+// active says whether a floating IP pointed at server during [start, end):
+// yes (at every snapshot), part, no, or "" when no snapshot falls in it.
+func (h fipHistory) active(server int64, start, end time.Time) string {
+	n, hits := 0, 0
+	for _, t := range h.times {
+		if t.Before(start) || !t.Before(end) {
+			continue
+		}
+		n++
+		if h.targets[t.Unix()][server] {
+			hits++
+		}
+	}
+	switch {
+	case n == 0:
+		return ""
+	case hits == n:
+		return "yes"
+	case hits == 0:
+		return "no"
+	}
+	return "part"
 }
 
 func bucketColumn(by string) string {

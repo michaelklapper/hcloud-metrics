@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS servers (
     id         INTEGER NOT NULL,
     name       TEXT    NOT NULL,
     labels     TEXT    NOT NULL DEFAULT '{}',
+    labels_seen TEXT   NOT NULL DEFAULT '{}', -- key → every value seen, for selectors across rotations
     cores      INTEGER NOT NULL DEFAULT 1,
     first_seen INTEGER NOT NULL,
     last_seen  INTEGER NOT NULL,
@@ -31,4 +32,13 @@ CREATE TABLE IF NOT EXISTS snapshots (
     PRIMARY KEY (project, kind, resource, metric, ts)
 ) WITHOUT ROWID;
 
-PRAGMA user_version = 1;
+-- server type history: one row per change, so CPU is normalized by the
+-- vCPU count a server had at the time (resizes)
+CREATE TABLE IF NOT EXISTS server_specs (
+    project     TEXT    NOT NULL,
+    server_id   INTEGER NOT NULL,
+    since       INTEGER NOT NULL,
+    cores       INTEGER NOT NULL,
+    server_type TEXT    NOT NULL DEFAULT '',
+    PRIMARY KEY (project, server_id, since)
+) WITHOUT ROWID;

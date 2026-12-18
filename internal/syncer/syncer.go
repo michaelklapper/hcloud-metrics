@@ -25,7 +25,7 @@ type Result struct {
 	Warnings []string `json:"warnings,omitempty"`
 }
 
-// Sync records servers, samples, traffic counters and storage box usage for
+// Sync records servers, floating IP targets, samples, traffic counters and storage box usage for
 // project up to now. Rows written before an error stay written.
 func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Store, now time.Time) (Result, error) {
 	res := Result{Project: project}
@@ -56,6 +56,25 @@ func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Stor
 			if err := st.InsertSnapshot(project, "traffic", s.Name, metric, now, float64(v)); err != nil {
 				return res, err
 			}
+		}
+	}
+
+	// which server each floating IP points at (0 = unassigned): history
+	// uses it to mark the active server and to date rotations
+	fips, err := c.FloatingIPs(ctx)
+	switch {
+	case hetzner.IsForbidden(err) || hetzner.IsNotFound(err):
+		res.Warnings = append(res.Warnings, fmt.Sprintf("floating IPs not readable with this token: %v", err))
+	case err != nil:
+		return res, wrap(project, c, err)
+	}
+	for _, f := range fips {
+		var target int64
+		if f.ServerID != nil {
+			target = *f.ServerID
+		}
+		if err := st.InsertSnapshot(project, "floating_ip", f.IP, "server_id", now, float64(target)); err != nil {
+			return res, err
 		}
 	}
 

@@ -20,6 +20,7 @@ import (
 type fakeHetzner struct {
 	mu        sync.Mutex
 	servers   []map[string]any
+	fips      string         // floating_ips JSON array, "" = none
 	gone      map[int64]bool // metrics answer 404
 	remaining string         // RateLimit-Remaining header, "" = none
 	budget    int            // if > 0: remaining requests, minus 1 per request
@@ -45,6 +46,12 @@ func (f *fakeHetzner) handler(t *testing.T) http.HandlerFunc {
 		switch {
 		case r.URL.Path == "/servers":
 			json.NewEncoder(w).Encode(map[string]any{"servers": f.servers, "meta": map[string]any{"pagination": map[string]any{"next_page": nil}}})
+		case r.URL.Path == "/floating_ips":
+			fips := f.fips
+			if fips == "" {
+				fips = "[]"
+			}
+			fmt.Fprint(w, `{"floating_ips":`+fips+`,"meta":{"pagination":{"next_page":null}}}`)
 		case r.URL.Path == "/storage_boxes":
 			fmt.Fprint(w, `{"storage_boxes":[{"id":9,"name":"backup","storage_box_type":{"size":1000},"stats":{"size":100,"size_data":80,"size_snapshots":20}}],"meta":{"pagination":{"next_page":null}}}`)
 		case strings.HasPrefix(r.URL.Path, "/servers/") && strings.HasSuffix(r.URL.Path, "/metrics"):
@@ -210,5 +217,25 @@ func TestSyncStopsMidBackfillAndKeepsWindows(t *testing.T) {
 	}
 	if got := f.windows[1][0][0]; !got.Equal(last.Add(Step)) {
 		t.Fatalf("resume starts %v, want %v", got, last.Add(Step))
+	}
+}
+
+func TestSyncRecordsFloatingIPTarget(t *testing.T) {
+	f := &fakeHetzner{servers: []map[string]any{server(1, "a")}, fips: `[{"id":5,"name":"main","ip":"203.0.113.5","server":1},{"id":6,"name":"spare","ip":"203.0.113.6","server":null}]`}
+	c, st := setup(t, f)
+	now := time.Now().UTC().Truncate(time.Minute)
+	if _, err := Sync(context.Background(), "p", c, st, now); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := st.Snapshots("p", "floating_ip", now.Add(-time.Minute), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]float64{}
+	for _, s := range snaps {
+		got[s.Resource] = s.Value
+	}
+	if len(got) != 2 || got["203.0.113.5"] != 1 || got["203.0.113.6"] != 0 {
+		t.Fatalf("floating ip snapshots = %+v", snaps)
 	}
 }

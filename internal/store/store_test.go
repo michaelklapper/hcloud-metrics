@@ -1,6 +1,8 @@
 package store
 
 import (
+	"database/sql"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -196,5 +198,61 @@ func TestUpsertUsesCreatedAsFirstSeen(t *testing.T) {
 	rows, _ := s.Servers("p", day(-30), day(1))
 	if len(rows) != 1 || !rows[0].FirstSeen.Equal(day(-20)) || !rows[0].LastSeen.Equal(day(0)) {
 		t.Fatalf("rows = %+v, want first seen = created", rows)
+	}
+}
+
+func TestUpsertTracksLabelsSeenAndSpecs(t *testing.T) {
+	s := open(t)
+	sv := func(app string, cores int, typ string) []hetzner.Server {
+		return []hetzner.Server{{ID: 1, Name: "web", Cores: cores, Type: typ, Labels: map[string]string{"app": app}, Created: day(1)}}
+	}
+	s.UpsertServers("p", sv("myapp-pending", 2, "cx22"), day(1).Add(time.Hour))
+	s.UpsertServers("p", sv("myapp", 2, "cx22"), day(2))
+	s.UpsertServers("p", sv("myapp-retired", 4, "cx32"), day(3))
+	rows, err := s.Servers("p", day(0), day(4))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	r := rows[0]
+	if got := r.LabelsSeen["app"]; len(got) != 3 || got[0] != "myapp-pending" || got[2] != "myapp-retired" {
+		t.Errorf("LabelsSeen = %v", r.LabelsSeen)
+	}
+	want := []Spec{{Since: day(1), Cores: 2, Type: "cx22"}, {Since: day(3), Cores: 4, Type: "cx32"}}
+	if len(r.Specs) != 2 || r.Specs[0] != want[0] || r.Specs[1] != want[1] {
+		t.Errorf("Specs = %+v, want %+v", r.Specs, want)
+	}
+	if r.CoresAt(day(2)) != 2 || r.CoresAt(day(3)) != 4 || r.CoresAt(day(0)) != 2 {
+		t.Errorf("CoresAt wrong: %d %d %d", r.CoresAt(day(2)), r.CoresAt(day(3)), r.CoresAt(day(0)))
+	}
+}
+
+func TestOpenMigratesVersion1(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metrics.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE servers (project TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, labels TEXT NOT NULL DEFAULT '{}',
+		  cores INTEGER NOT NULL DEFAULT 1, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, deleted_at INTEGER, PRIMARY KEY (project, id))`,
+		fmt.Sprintf(`INSERT INTO servers VALUES ('p', 1, 'web', '{"app":"myapp"}', 2, %d, %d, NULL)`, day(1).Unix(), day(2).Unix()),
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.Servers("p", day(0), day(3))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	if rows[0].LabelsSeen["app"][0] != "myapp" || len(rows[0].Specs) != 1 || rows[0].Specs[0].Cores != 2 || !rows[0].Specs[0].Since.Equal(day(1)) {
+		t.Fatalf("migrated row = %+v", rows[0])
 	}
 }

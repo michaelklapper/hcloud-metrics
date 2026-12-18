@@ -152,3 +152,31 @@ func TestWatchRejectsCSV(t *testing.T) {
 		t.Fatal("want an error for -o csv")
 	}
 }
+
+func TestWatchSelectorStillReportsWholeRotation(t *testing.T) {
+	var serverCalls atomic.Int32
+	api := projectAPI{}
+	env := testEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/servers" {
+			list := `[{"id":1,"name":"old","status":"running","server_type":{"cores":2},"labels":{"app":"myapp"}}]`
+			if serverCalls.Add(1) >= 2 {
+				list = `[{"id":1,"name":"old","status":"running","server_type":{"cores":2},"labels":{"app":"myapp"}},
+				         {"id":2,"name":"new","status":"running","server_type":{"cores":2},"labels":{"app":"myapp-pending"}}]`
+			}
+			fmt.Fprint(w, `{"servers":`+list+`,"meta":{"pagination":{"next_page":null}}}`)
+			return
+		}
+		api.handler(t)(w, r)
+	})
+	register(t, env, "myapp-staging", "t")
+	out, _, err := run(t, env, "", "watch", "myapp-staging", "-l", "app=myapp", "--ticks", "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexpLine(out, "myapp-staging  new", "running") {
+		t.Errorf("table shows a server the selector excludes:\n%s", out)
+	}
+	if !strings.Contains(out, "server new (2) appeared") {
+		t.Errorf("rotation events must cover every server:\n%s", out)
+	}
+}

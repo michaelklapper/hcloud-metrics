@@ -41,7 +41,7 @@ func TestServersPaginates(t *testing.T) {
 		case "", "1":
 			fmt.Fprint(w, `{"servers":[
 			  {"id":1,"name":"a","status":"running","labels":{"env":"staging","app":"myapp"},
-			   "server_type":{"cores":2},"included_traffic":100,"ingoing_traffic":5,"outgoing_traffic":7,
+			   "server_type":{"name":"cx22","cores":2},"included_traffic":100,"ingoing_traffic":5,"outgoing_traffic":7,
 			   "created":"2026-12-01T10:00:00+00:00"},
 			  {"id":2,"name":"b","status":"running","labels":{},"server_type":{"cores":4}}],
 			 "meta":{"pagination":{"page":1,"next_page":2}}}`)
@@ -60,7 +60,7 @@ func TestServersPaginates(t *testing.T) {
 		t.Fatalf("got %d servers, want 3", len(got))
 	}
 	a := got[0]
-	if a.Cores != 2 || a.Labels["app"] != "myapp" || a.IncludedTraffic != 100 || a.IngoingTraffic != 5 || a.OutgoingTraffic != 7 || a.Created.IsZero() {
+	if a.Cores != 2 || a.Type != "cx22" || a.Labels["app"] != "myapp" || a.IncludedTraffic != 100 || a.IngoingTraffic != 5 || a.OutgoingTraffic != 7 || a.Created.IsZero() {
 		t.Fatalf("server a parsed wrong: %+v", a)
 	}
 	if got[2].Name != "c" || got[2].Cores != 1 {

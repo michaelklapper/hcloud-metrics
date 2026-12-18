@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/michaelklapper/hcloud-metrics/internal/hetzner"
+	"github.com/michaelklapper/hcloud-metrics/internal/selector"
 	"github.com/spf13/cobra"
 )
 
@@ -17,7 +18,7 @@ func init() { extraCommands = append(extraCommands, newStatusCmd) }
 const noRAMNote = "note: Hetzner reports no RAM metric — if the app is slow but CPU, disk and network look fine, check memory on the server"
 
 func newStatusCmd(env *Env) *cobra.Command {
-	var windowFlag string
+	var windowFlag, selFlag string
 	cmd := &cobra.Command{
 		Use:   "status [project...]",
 		Short: "Show the current state: servers, volumes, floating IPs, storage boxes, flags",
@@ -32,6 +33,8 @@ func newStatusCmd(env *Env) *cobra.Command {
                  no samples for the window (e.g. a server created seconds ago).
                  Windows up to ~80 min use 10 s samples; longer ones use
                  coarser samples so each server costs one API request.
+  ACTIVE         the floating IP(s) pointing at the server: in myapp that
+                 is the server receiving the traffic ("-" = none)
   volumes        size and which server they are attached to
   floating ips   which server they point at
   storage boxes  used space against capacity
@@ -45,10 +48,15 @@ is reported on stderr and the others are still shown; exit code 1 then.
 		Example: `  hcloud-metrics status
   hcloud-metrics status myapp-staging
   hcloud-metrics status myapp-production --window 30m
+  hcloud-metrics status myapp-staging -l app=myapp      # only the serving role
   hcloud-metrics status -o json | jq '.projects[].flags'`,
 		ValidArgsFunction: completeProjects(env),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			window, err := parseWindow(windowFlag)
+			if err != nil {
+				return err
+			}
+			sel, err := parseSelector(selFlag)
 			if err != nil {
 				return err
 			}
@@ -67,7 +75,7 @@ is reported on stderr and the others are still shown; exit code 1 then.
 					continue
 				}
 				ctx, cancel := context.WithTimeout(cmd.Context(), 60*time.Second)
-				ps, err := collectLive(ctx, c, p, now, window)
+				ps, err := collectLive(ctx, c, p, now, window, sel)
 				cancel()
 				if err != nil {
 					fmt.Fprintf(env.Err, "ERROR %s: %v\n", p, describeErr(p, err))
@@ -88,8 +96,22 @@ is reported on stderr and the others are still shown; exit code 1 then.
 			return nil
 		},
 	}
+	addSelectorFlag(cmd, &selFlag)
 	cmd.Flags().StringVar(&windowFlag, "window", "10m", "metrics window for averages and maxima, 1m to 30d (e.g. 10m, 2h, 7d)")
 	return cmd
+}
+
+// addSelectorFlag adds -l/--selector, shared by status, watch and history.
+func addSelectorFlag(cmd *cobra.Command, into *string) {
+	cmd.Flags().StringVarP(into, "selector", "l", "", "only servers with these labels, e.g. app=myapp or app=myapp,env=staging (also key!=value, key, !key)")
+}
+
+func parseSelector(s string) (selector.Selector, error) {
+	sel, err := selector.Parse(s)
+	if err != nil {
+		return sel, fmt.Errorf("--selector: %w", err)
+	}
+	return sel, nil
 }
 
 // parseWindow reads --window: at least a minute (a few samples), at most
