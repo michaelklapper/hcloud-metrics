@@ -22,6 +22,7 @@ type fakeHetzner struct {
 	servers   []map[string]any
 	gone      map[int64]bool // metrics answer 404
 	remaining string         // RateLimit-Remaining header, "" = none
+	budget    int            // if > 0: remaining requests, minus 1 per request
 	windows   map[int64][][2]time.Time
 }
 
@@ -32,6 +33,10 @@ func (f *fakeHetzner) handler(t *testing.T) http.HandlerFunc {
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.budget > 0 {
+			f.budget--
+			f.remaining = fmt.Sprint(f.budget)
+		}
 		if f.remaining != "" {
 			w.Header().Set("RateLimit-Limit", "3600")
 			w.Header().Set("RateLimit-Remaining", f.remaining)
@@ -177,5 +182,33 @@ func TestSyncMarksRotatedServerDeleted(t *testing.T) {
 	}
 	if _, ok, _ := st.LastSample("p", 1); !ok {
 		t.Fatal("deleted server's samples were lost")
+	}
+}
+
+func TestSyncStopsMidBackfillAndKeepsWindows(t *testing.T) {
+	// 30 days need ~87 windows; with 60 requests left, sync must stop when
+	// fewer than 50 remain and keep what it already fetched
+	f := &fakeHetzner{servers: []map[string]any{server(1, "a")}, budget: 60}
+	c, st := setup(t, f)
+	now := time.Now().UTC().Truncate(time.Minute)
+	_, err := Sync(context.Background(), "p", c, st, now)
+	if err == nil || !strings.Contains(err.Error(), "rate limit low") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.windows[1]); n == 0 || n > 12 {
+		t.Fatalf("metrics requests = %d, want a few before stopping", n)
+	}
+	last, ok, _ := st.LastSample("p", 1)
+	if !ok {
+		t.Fatal("fetched windows were not stored")
+	}
+	// the next run resumes after what was stored
+	f.budget, f.windows = 0, nil
+	f.remaining = "3000" // budget recovered (Hetzner always sends the header)
+	if _, err := Sync(context.Background(), "p", c, st, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.windows[1][0][0]; !got.Equal(last.Add(Step)) {
+		t.Fatalf("resume starts %v, want %v", got, last.Add(Step))
 	}
 }

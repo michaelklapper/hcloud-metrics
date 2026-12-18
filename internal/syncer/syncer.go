@@ -60,31 +60,37 @@ func Sync(ctx context.Context, project string, c *hetzner.Client, st *store.Stor
 	}
 
 	for _, s := range servers {
-		if err := rateCheck(project, c); err != nil {
-			return res, err
-		}
 		from := now.Add(-hetzner.Retention)
 		if last, ok, err := st.LastSample(project, s.ID); err != nil {
 			return res, err
 		} else if ok {
 			from = last.Add(Step)
 		}
-		if !from.Before(now) {
-			continue
+		// one request-sized window at a time: each is stored before the
+		// next is fetched, and the rate limit is checked in between
+		window := (hetzner.MaxSamples - 1) * Step
+		for wFrom := from; wFrom.Before(now); wFrom = wFrom.Add(window) {
+			if err := rateCheck(project, c); err != nil {
+				return res, err
+			}
+			wTo := wFrom.Add(window)
+			if wTo.After(now) {
+				wTo = now
+			}
+			series, err := c.Metrics(ctx, s.ID, wFrom, wTo, Step)
+			if hetzner.IsNotFound(err) {
+				res.Warnings = append(res.Warnings, fmt.Sprintf("server %s (%d) disappeared during sync", s.Name, s.ID))
+				break
+			}
+			if err != nil {
+				return res, wrap(project, c, err)
+			}
+			n, err := st.InsertSeries(project, s.ID, series)
+			if err != nil {
+				return res, err
+			}
+			res.Samples += n
 		}
-		series, err := c.Metrics(ctx, s.ID, from, now, Step)
-		if hetzner.IsNotFound(err) {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("server %s (%d) disappeared during sync", s.Name, s.ID))
-			continue
-		}
-		if err != nil {
-			return res, wrap(project, c, err)
-		}
-		n, err := st.InsertSeries(project, s.ID, series)
-		if err != nil {
-			return res, err
-		}
-		res.Samples += n
 	}
 
 	if err := rateCheck(project, c); err != nil {
