@@ -1,6 +1,7 @@
 # hcloud-metrics — design
 
-Date: 2026-12-18 · Status: approved in conversation
+Date: 2026-12-18 · Status: implemented (v0.1.5, 2026-12-19). Approved in
+conversation on 2026-12-18; this file was updated afterwards to match the code.
 
 ## Intent
 
@@ -73,14 +74,22 @@ Projects: several apps, one Hetzner project per app and environment
 | `auth set <project>` | Prompts for the token without echo (or reads stdin), checks it with one API call, stores it in the Keychain (service `hcloud-metrics`, account = project), registers the project. |
 | `auth list` | Projects and whether each token works (and its rate-limit headroom). |
 | `auth remove <project>` | Deletes the Keychain entry and the registration. |
-| `status [project…]` | Now: per server CPU (normalized), disk, network over the last 10 min (avg/max), traffic used vs included; volumes; floating IPs and their target; storage boxes used vs capacity. Flags. All projects if none given. |
-| `history <project> [--since 30d] [--server name] [--by day\|hour]` | From the local store: per bucket avg/p95/max of each series, server names as they were; rotations listed as events. Flags per bucket. |
-| `watch <project> [--interval 15s]` | Redraws a table each tick: servers (with labels/status), latest metrics, which server holds the floating IP and the volume, rate-limit remaining; event log of servers appearing, relabeled, deleted, IP/volume moving. Ctrl-C ends. |
-| `sync [project…]` | Records samples into the store, from the last stored sample per server (or 30 days back) up to now, in ≤500-sample chunks at 60 s step; also records servers, storage box and traffic snapshots. Quiet unless `-v`; non-zero exit on failure. |
-| `schedule install\|uninstall\|status` | Writes/removes a launchd agent that runs `sync` every 15 min, logs to the data dir. |
+| `status [project…] [--window 10m] [-l selector]` | Now: per server CPU (normalized), disk, network over the window (default last 10 min, 1m–30d; avg/max), which server is active, traffic used vs included; volumes; floating IPs and their target; storage boxes used vs capacity. Flags. All projects if none given. |
+| `history [project] [--since 30d] [--by day\|hour] [-l selector] [--server name] [--series cpu,disk,network]` | From the local store: per bucket avg/p95/max of each series, server names as they were, which server was active; rotations and resizes listed as events; storage trend. Flags per bucket. `-l` follows a role across rotations. |
+| `watch [project] [--interval 15s] [-l selector] [--ticks n]` | Redraws a table each tick, counting down to the next one: servers (with labels/status), latest metrics, which server holds the floating IP and the volume, rate-limit remaining; event log of servers appearing, relabeled, deleted, IP/volume moving. When the rate budget runs low it waits until Hetzner refills it. Ctrl-C (or `--ticks`) ends. |
+| `sync [project…] [--keep 120d]` | Records samples into the store, from the last stored sample per server (or 30 days back) up to now, in ≤500-sample chunks at 60 s step; also records servers, storage box and traffic snapshots; prunes samples older than `--keep`. Quiet unless `-v`; non-zero exit on failure. `--log-file` (used by the schedule) time-stamps lines and rotates at 1 MB. |
+| `schedule install\|uninstall\|status` | Writes/removes a launchd agent that runs `sync` every 15 min, logs to `<home>/sync.log`. |
+| `db` | Size of the history database, growth per day and the size to expect at `--keep 120d`, per project. |
+| `skill install\|uninstall\|show [--dir]` | Writes the skill built into the binary to `~/.claude/skills/hcloud-metrics/SKILL.md` (or `--dir`). |
 
-Global flags: `--format table|json|csv`, `--home` (data/config dir; default
-`~/Library/Application Support/hcloud-metrics`, env `HCLOUD_METRICS_HOME`).
+`history` and `watch` take no project argument when only one project is
+registered. A selector (`-l app=myapp`, also `key!=value`, `key`, `!key`)
+picks servers by label, the way Hetzner's `label_selector` does.
+
+Global flags: `-o`/`--format table|json|csv` (`watch`: table, or json with one
+object per tick), `--home` (data/config dir; default
+`~/Library/Application Support/hcloud-metrics`, env `HCLOUD_METRICS_HOME`),
+`--version`.
 
 ### Flags (bottleneck signals)
 
@@ -94,7 +103,8 @@ Global flags: `--format table|json|csv`, `--home` (data/config dir; default
 ### Storage
 
 SQLite (`modernc.org/sqlite`, pure Go) at `<home>/metrics.db`. Tables: servers
-(project, id, name, labels, cores, first/last seen, deleted_at), series
+(project, id, name, labels, every label value seen, cores, first/last seen,
+deleted_at), server_specs (server type over time, for resizes), series
 (id, project, server_id, name: each metric series of a server once) and points
 (series_id, ts, value — PK on (series_id, ts) so backfill is idempotent; about
 25 bytes per sample, schema version 3), snapshots (project, kind, resource, metric, ts, value) for traffic
@@ -103,8 +113,10 @@ and storage boxes. Raw 60 s samples kept 120 days by default (`sync --keep`), th
 
 ### Skill
 
-`skill/hcloud-metrics/SKILL.md` in this repo, linked into `~/.claude/skills/` by
-`make install` so it works from every app repository. Tells Claude:
+`skill/hcloud-metrics/SKILL.md` in this repo, embedded in the binary and
+written to `~/.claude/skills/` by `hcloud-metrics skill install` (`make install`
+runs it), so the skill always matches the installed version and works from
+every app repository. Tells Claude:
 which command for an ops check, a 30-day review, a rotation; run `sync` before
 `history`; how to read flags; CPU is normalized; no RAM metric; never print or
 ask for tokens in chat (the owner runs `auth set` in a separate terminal window — Claude Code's `!` prefix has no terminal to prompt in); read only.
