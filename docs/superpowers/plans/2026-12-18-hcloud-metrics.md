@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-18-hcloud-metrics-design.md`
 
+**Status:** done. Tasks 1–11 landed as the commits named in their last step;
+Task 12 ran against a real staging project and `schedule` has been syncing
+since 2026-12-18. Later changes (fixes after the live check, label selectors,
+`db`, the skill embedded in the binary instead of symlinked, Homebrew formula)
+are in the git history and the updated spec; this plan is kept as written.
+
 ## Global Constraints
 
 - Module `github.com/michaelklapper/hcloud-metrics`; binary entry `cmd/hcloud-metrics`.
@@ -51,17 +57,17 @@
   - `type Registry struct{ Path string }`; `func (r Registry) List() ([]string, error)` (sorted, missing file = empty), `Add(name string) error` (idempotent), `Remove(name string) error`
   - `func Home(flag string) (string, error)` — precedence per Global Constraints; creates dir 0700
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestTokenRoundTrip`: `keyring.MockInit()`; `SetToken("myapp-staging","t1")`; `Token` returns `"t1"`.
   - `TestTokenMissing`: `errors.Is(err, ErrNoToken)` and `err.Error()` contains `auth set myapp-staging` and not `t1`.
   - `TestValidProjectName`: ok `myapp-staging`, `shop-production`; error `""`, `Myapp`, `a b`, `../x`.
   - `TestRegistry`: Add b, a, a → List == `[a b]`; Remove a → `[b]`; file mode 0600; List on missing file → empty, nil.
   - `TestHomePrecedence`: flag beats env beats default; dir created with 0700.
-- [ ] **Step 2: Run** `go test ./internal/creds/...` → FAIL (undefined).
-- [ ] **Step 3: Implement** the functions above; registry is JSON `{"projects":[...]}` written via temp file + rename.
-- [ ] **Step 4: Run** `go test ./internal/creds/...` → PASS. `go vet ./...` clean.
-- [ ] **Step 5: Makefile** targets: `build` (`go build -o hcloud-metrics ./cmd/hcloud-metrics`), `test` (`go test -race ./...`), `lint` (`gofmt -l . ` empty + `go vet ./...`), `install` (filled in Task 11).
-- [ ] **Step 6: Commit** `feat: keychain credentials and project registry`.
+- [x] **Step 2: Run** `go test ./internal/creds/...` → FAIL (undefined).
+- [x] **Step 3: Implement** the functions above; registry is JSON `{"projects":[...]}` written via temp file + rename.
+- [x] **Step 4: Run** `go test ./internal/creds/...` → PASS. `go vet ./...` clean.
+- [x] **Step 5: Makefile** targets: `build` (`go build -o hcloud-metrics ./cmd/hcloud-metrics`), `test` (`go test -race ./...`), `lint` (`gofmt -l . ` empty + `go vet ./...`), `install` (filled in Task 11).
+- [x] **Step 6: Commit** `feat: keychain credentials and project registry`.
 
 ### Task 2: Hetzner API client
 
@@ -84,17 +90,17 @@
   - `func (c *Client) Ping(ctx) error` — `GET /servers?per_page=1`
 - Rule: error strings never contain the token; the `Authorization` header is set only on requests to `CloudBase`/`BoxBase` hosts.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestServersPaginates`: fake returns page 1 (`next_page:2`) and page 2; 3 servers total; `Cores` and labels parsed; request carries `Authorization: Bearer tok`; method is GET.
   - `TestStorageBoxesUsesBoxBase`: request hits BoxBase `/storage_boxes`; fields mapped (`stats.size`→UsedBytes, `storage_box_type.size`→CapacityBytes).
   - `TestMetricsChunks`: start..end = 1000 min at 60 s → fake sees 2 requests each with `step=60`, `type=cpu,disk,network`, windows ≤ 500×60 s; merged series sorted, values parsed from strings.
   - `TestMetricsClampsTo30Days`: start = now−40d → first request `start` ≥ now−30d−1m.
   - `TestRateLimitHeaders`: `RateLimit-Remaining: 42` → `c.Rate.Remaining == 42`.
   - `TestErrors`: 401 → `IsUnauthorized`; 404 → `IsNotFound`; 429 → `IsRateLimited`; none contain `tok`.
-- [ ] **Step 2: Run** `go test ./internal/hetzner/...` → FAIL.
-- [ ] **Step 3: Implement.** Parse Hetzner error body `{"error":{"code","message"}}` into `APIError`.
-- [ ] **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat: read-only Hetzner Cloud and Storage Box client`.
+- [x] **Step 2: Run** `go test ./internal/hetzner/...` → FAIL.
+- [x] **Step 3: Implement.** Parse Hetzner error body `{"error":{"code","message"}}` into `APIError`.
+- [x] **Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat: read-only Hetzner Cloud and Storage Box client`.
 
 ### Task 3: SQLite store
 
@@ -116,17 +122,17 @@
   - `func (s *Store) Samples(project string, serverID int64, series string, from, to time.Time) ([]hetzner.Sample, error)`
   - `func (s *Store) Prune(before time.Time) (int64, error)`
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestInsertSeriesIdempotent`: insert same 3 samples twice → second returns 0; `Samples` returns 3.
   - `TestLastSample`: none → `ok=false`; after insert → max TS.
   - `TestMarkDeleted`: servers 1,2 upserted; `MarkDeleted(live=[2])` → server 1 has DeletedAt, server 2 nil; `Servers(range)` still returns both.
   - `TestServersAcrossRotation`: server 1 seen d1–d3 deleted d3; server 2 first seen d3 → range d1–d5 returns both, range d4–d5 returns only 2.
   - `TestPrune`: samples older than cutoff removed, newer kept.
   - `TestConcurrentOpen`: two `Open` on same file, write from one while reading from other → no `SQLITE_BUSY` error.
-- [ ] **Step 2: Run** `go test ./internal/store/...` → FAIL.
-- [ ] **Step 3: Implement.** Store `ts` as INTEGER unix seconds.
-- [ ] **Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat: sqlite metrics store`.
+- [x] **Step 2: Run** `go test ./internal/store/...` → FAIL.
+- [x] **Step 3: Implement.** Store `ts` as INTEGER unix seconds.
+- [x] **Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat: sqlite metrics store`.
 
 ### Task 4: Analysis — stats, buckets, flags
 
@@ -146,15 +152,15 @@
   - `func RatioFlag(resource, metric string, used, total float64) *Flag` — used/total ≥ 0.8, nil if total ≤ 0
   - `func SpikeFlags(resource, metric string, buckets []Bucket) []Flag` — bucket P95 > 3× median of bucket P95s (median > 0)
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestComputeP95`: values 1..100 → P95 = 95, Avg 50.5, Max 100; empty → Count 0.
   - `TestNormalizeCPU`: raw 200 on 4 cores → 50; cores 0 → unchanged.
   - `TestBucketByDayLocal`: samples 23:30 and 00:30 Europe/Berlin fall in two buckets.
   - `TestCPUFlag`: P95 80 → flag; 79.9 → nil.
   - `TestRatioFlag`: 80/100 → flag; 10/0 → nil.
   - `TestSpikeFlags`: P95s [10,10,10,40] → one flag on last bucket; all zero → none.
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat: stats, buckets and bottleneck flags`.
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat: stats, buckets and bottleneck flags`.
 
 ### Task 5: Sync
 
@@ -171,14 +177,14 @@
 - 404 on a server's metrics → warning `server <name> (<id>) disappeared during sync`, continue. 401 → return error. 429, or `Rate.Remaining < 50` before the next call → stop with error `rate limit low for <project> (remaining N, resets HH:MM)`; written rows stay.
 - Storage box 403/404 (token may lack access) → warning, continue.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestSyncFirstRunBackfills30Days`: fake records requested windows; earliest start ≥ now−30d; samples stored.
   - `TestSyncResumesFromLastSample`: second run requests only from last TS+60 s.
   - `TestSyncServerGoneMidRun` (Review Focus 2): metrics 404 for one of two servers → Result has warning, other server's samples stored, err nil.
   - `TestSyncRateLimited` (Review Focus 4): fake returns `RateLimit-Remaining: 10` → error mentions `rate limit`; server rows already upserted remain.
   - `TestSyncMarksRotatedServerDeleted`: run 1 has server A; run 2 has only B → A DeletedAt set, A's samples still present.
-- [ ] **Step 2: Run** → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
-- [ ] **Step 5: Commit** `feat: sync with backfill across rotations`.
+- [x] **Step 2: Run** → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
+- [x] **Step 5: Commit** `feat: sync with backfill across rotations`.
 
 ### Task 6: CLI root, output, auth, sync command
 
@@ -197,15 +203,15 @@
 - Commands: `auth set <project>` (TTY → `term.ReadPassword` prompt `Hetzner API token for <project> (read-only recommended): `; non-TTY → first line of stdin; empty → error; `Ping` before storing; 401 → `token rejected by Hetzner, nothing stored`), `auth list` (columns `PROJECT TOKEN RATE_REMAINING`; TOKEN = `ok|missing|rejected`), `auth remove <project>`, `sync [project…] [-v] [--keep 400d]` (prunes after sync; prints one summary line per project with `-v`; exits 1 if any project failed, others still run).
 - Root `Long` explains: what the tool is for (ops check, 30-day review, rotation watch), that it only reads, where tokens and data live, and the first-run steps (`auth set`, `sync`, `schedule install`).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestRenderFormats`: same Table → table has aligned header; csv first line `a,b`; json parses; `xml` → error containing `table, json, csv`.
   - `TestAuthSetFromStdin`: MockInit keyring, fake API 200 → token stored, project registered, output does not contain token.
   - `TestAuthSetRejected` (Review Focus 3): fake 401 → error `token rejected`, Keychain empty, registry empty.
   - `TestAuthListMissingToken`: registered project, no Keychain entry → row TOKEN `missing`, exit 0.
   - `TestUnknownProject`: `sync nope` → error lists registered names.
-- [ ] **Step 2: Run** `go test ./internal/cli/...` → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
-- [ ] **Step 5: Verify help** `go run ./cmd/hcloud-metrics --help` and `auth set --help` show Long + Example.
-- [ ] **Step 6: Commit** `feat: cli root, auth and sync commands`.
+- [x] **Step 2: Run** `go test ./internal/cli/...` → FAIL. **Step 3: Implement. Step 4: Run** → PASS.
+- [x] **Step 5: Verify help** `go run ./cmd/hcloud-metrics --help` and `auth set --help` show Long + Example.
+- [x] **Step 6: Commit** `feat: cli root, auth and sync commands`.
 
 ### Task 7: `status` command
 
@@ -220,13 +226,13 @@
 - JSON: `{"collected_at", "projects":[{"name","servers":[…],"volumes":[…],"floating_ips":[…],"storage_boxes":[…],"flags":[…]}]}`; CSV: the server table only.
 - A project that errors prints `ERROR <project>: <msg>` on stderr and the rest continue; exit 1 if any failed.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestStatusFlagsHighCPU`: fake server 2 cores, cpu samples 180 → table shows `90.0%`, FLAGS contains `cpu`.
   - `TestStatusNoServers` (Review Focus 1): fake returns empty server list + one storage box → output contains `no servers`, storage box row, exit 0.
   - `TestStatusFloatingIPTarget`: FIP server_id = 7 → row shows server name of 7.
   - `TestStatusJSON`: `--format json` parses into the documented shape.
-- [ ] **Step 2–4:** run → FAIL, implement, run → PASS.
-- [ ] **Step 5: Commit** `feat: status command`.
+- [x] **Step 2–4:** run → FAIL, implement, run → PASS.
+- [x] **Step 5: Commit** `feat: status command`.
 
 ### Task 8: `history` command
 
@@ -240,13 +246,13 @@
 - Rows: one per (bucket, server): `DAY SERVER CPU_AVG CPU_P95 CPU_MAX DISK_R_P95 DISK_W_P95 IOPS_P95 NET_IN_P95 NET_OUT_P95`; then `EVENTS` (server first seen / deleted, from store, i.e. rotations), then `FLAGS`. If the store has no samples in range: message `no data stored for <project> since <date>; run: hcloud-metrics sync <project>` and exit 0.
 - Reads only the store: works offline and for deleted servers.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestHistorySpansRotation`: server A days 1–3, B days 3–5 → rows for both, EVENTS lists A deleted and B first seen on day 3.
   - `TestHistoryEmpty`: empty store → `run: hcloud-metrics sync`.
   - `TestHistorySpike`: disk write P95 10,10,10,40 → FLAGS has spike on day 4.
   - `TestParseSince`: `30d`→720h, `12h`, `90m`, `x` → error.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5: Commit** `feat: history command from local store`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5: Commit** `feat: history command from local store`.
 
 ### Task 9: `watch` command
 
@@ -263,13 +269,13 @@
   - `func newWatchCmd(env *Env) *cobra.Command`; flags `--interval 15s` (min 5s), `--ticks N` (0 = until Ctrl-C; used by tests)
 - Each tick: clear screen if stdout is a TTY (`\033[H\033[2J`), print server table as in status, holder of each floating IP and volume, last 20 events, footer `rate limit <remaining>/<limit> · next refresh in 15s`. If `Remaining < 300`, interval doubles (cap 2 min) and footer says so. A failed tick prints the error in the footer and keeps going. Ctrl-C (context cancel) exits 0.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestDiffRotation`: prev {A app=myapp}, cur {A app=myapp, B app=myapp-pending} → `appeared`; next cur {B app=myapp} → `labels`, `deleted` for A.
   - `TestDiffFloatingIPMoves`: FIP target A → B gives one event naming B.
   - `TestWatchTicks`: fake API, `--ticks 2 --interval 5s` with fake clock/sleep → output contains two tables, exits 0.
   - `TestWatchBacksOff` (Review Focus 4): fake `RateLimit-Remaining: 100` → footer contains `30s`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5: Commit** `feat: live watch with rotation events`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5: Commit** `feat: live watch with rotation events`.
 
 ### Task 10: `schedule` command (launchd)
 
@@ -284,11 +290,11 @@
   - `func newScheduleCmd(env *Env) *cobra.Command` with `install` (binary = `os.Executable()` resolved via `filepath.EvalSymlinks`; refuse if it lives under a `go-build` temp dir with message `install the binary first: make install`; writes `~/Library/LaunchAgents/<Label>.plist`, then `launchctl bootout gui/<uid>/<Label>` (ignore error) and `launchctl bootstrap gui/<uid> <plist>`), `uninstall` (bootout + remove file), `status` (`launchctl print gui/<uid>/<Label>` summarized: loaded yes/no, last exit code, plus last 5 lines of `sync.log`)
   - launchctl invoked through `var runCommand = exec.CommandContext` so tests can stub it.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `TestPlistContent`: parses as XML; contains binary path, `sync`, `--home`, `900`, log path; does not contain `TOKEN`.
   - `TestInstallRefusesGoRunBinary`: binary path in `/var/folders/.../go-build123/exe/` → error `make install`.
-- [ ] **Step 2–4:** FAIL → implement → PASS.
-- [ ] **Step 5: Commit** `feat: launchd schedule for sync`.
+- [x] **Step 2–4:** FAIL → implement → PASS.
+- [x] **Step 5: Commit** `feat: launchd schedule for sync`.
 
 ### Task 11: Skill, README, install
 
@@ -299,20 +305,20 @@
 **Interfaces:**
 - Consumes: all commands as defined above.
 
-- [ ] **Step 1: Makefile `install`:** `go install ./cmd/hcloud-metrics` and `ln -sfn $(CURDIR)/skill/hcloud-metrics $(HOME)/.claude/skills/hcloud-metrics` (mkdir -p the parent).
-- [ ] **Step 2: SKILL.md** — frontmatter `name: hcloud-metrics`, `description:` "Checks Hetzner Cloud metrics for myapp and shop projects with the hcloud-metrics CLI: current status during operations, 30-day history review, and live watch during deploys or server rotations; finds CPU, disk, network, traffic and storage bottlenecks. Use when asked about server load, performance, bottlenecks, metrics, or to watch a deploy/rotation." Body sections:
+- [x] **Step 1: Makefile `install`:** `go install ./cmd/hcloud-metrics` and `ln -sfn $(CURDIR)/skill/hcloud-metrics $(HOME)/.claude/skills/hcloud-metrics` (mkdir -p the parent).
+- [x] **Step 2: SKILL.md** — frontmatter `name: hcloud-metrics`, `description:` "Checks Hetzner Cloud metrics for myapp and shop projects with the hcloud-metrics CLI: current status during operations, 30-day history review, and live watch during deploys or server rotations; finds CPU, disk, network, traffic and storage bottlenecks. Use when asked about server load, performance, bottlenecks, metrics, or to watch a deploy/rotation." Body sections:
   - Projects and naming (`<app>-<env>`); `hcloud-metrics auth list` first to see which exist.
   - Recipes: **ops check** → `status --format json <project>`; **30-day review** → `sync <project>` then `history <project> --since 30d --format json`, summarize per day, name flagged days and rotations; **during deploy/rotation** → the owner runs `! hcloud-metrics watch <project>` in their terminal (it redraws; Claude should not run it in the background), Claude can poll `status` between steps instead.
   - Reading results: CPU is normalized to 0–100 % of the whole server; 80 % thresholds; disk/network spikes are relative to the range median; **no RAM metric** — if CPU and disk look fine but the app is slow, check memory on the server or the app's own metrics; traffic counter resets with the billing period.
   - Rules: read only; never ask for, print or paste tokens — to add a project, tell the owner to run `! hcloud-metrics auth set <project>` with a read-only token from the Hetzner console (Security → API tokens); exit 1 means at least one project failed, read stderr.
-- [ ] **Step 3: README.md** — what/why, install (`make install`), first run (`auth set`, `sync`, `schedule install`), command overview table, data locations, read-only token note, how history survives rotations, limits (30-day Hetzner retention before first sync, no RAM).
-- [ ] **Step 4: Verify:** `make lint test build`; `./hcloud-metrics --help`, `./hcloud-metrics history --help` print Long + Examples; `ls -l ~/.claude/skills/hcloud-metrics` after `make install` points into the repo.
-- [ ] **Step 5: Commit** `docs: skill, README and install target`.
+- [x] **Step 3: README.md** — what/why, install (`make install`), first run (`auth set`, `sync`, `schedule install`), command overview table, data locations, read-only token note, how history survives rotations, limits (30-day Hetzner retention before first sync, no RAM).
+- [x] **Step 4: Verify:** `make lint test build`; `./hcloud-metrics --help`, `./hcloud-metrics history --help` print Long + Examples; `ls -l ~/.claude/skills/hcloud-metrics` after `make install` points into the repo.
+- [x] **Step 5: Commit** `docs: skill, README and install target`.
 
 ### Task 12: Live check against myapp-staging (owner present)
 
-- [ ] **Step 1:** Owner runs `! hcloud-metrics auth set myapp-staging` with a read-only token.
-- [ ] **Step 2:** `hcloud-metrics auth list` → `ok`; `hcloud-metrics status myapp-staging` shows the server, volume, floating IP target, storage box.
-- [ ] **Step 3:** `hcloud-metrics sync myapp-staging -v` → samples > 0; second run inserts only new samples; `history myapp-staging --since 7d` shows days.
-- [ ] **Step 4:** Note any field Hetzner returns differently from the fakes; fix with a test first.
-- [ ] **Step 5:** `hcloud-metrics schedule install` then `schedule status` → loaded.
+- [x] **Step 1:** Owner runs `! hcloud-metrics auth set myapp-staging` with a read-only token.
+- [x] **Step 2:** `hcloud-metrics auth list` → `ok`; `hcloud-metrics status myapp-staging` shows the server, volume, floating IP target, storage box.
+- [x] **Step 3:** `hcloud-metrics sync myapp-staging -v` → samples > 0; second run inserts only new samples; `history myapp-staging --since 7d` shows days.
+- [x] **Step 4:** Note any field Hetzner returns differently from the fakes; fix with a test first.
+- [x] **Step 5:** `hcloud-metrics schedule install` then `schedule status` → loaded.
